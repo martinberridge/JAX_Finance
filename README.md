@@ -136,11 +136,12 @@ vary between runs. The full tables are in
 | 3 | [Autodiff Greeks in JAX: reading the gradient program and compiling it](docs/_posts/2026-11-19-Autodiff-Greeks-In-JAX.md) | Published 2026-11-19 | [`jax_finance/black.py`](jax_finance/black.py), benchmark [`examples/black_benchmark.py`](examples/black_benchmark.py) |
 | 4 | [Autodiff Greeks in JAX: composing transformations, and where it goes wrong](docs/_posts/2026-11-23-Autodiff-Greeks-In-JAX-Composing.md) | Published 2026-11-23 | `hessian`, `jacfwd` and `vmap` over [`jax_finance/black.py`](jax_finance/black.py) |
 | 5 | [What SABR Is For, and Why Automatic Differentiation Suits It](docs/_posts/2026-11-26-SABR-Autodiff.md) | Published 2026-11-26 | Concepts behind [`jax_finance/sabr.py`](jax_finance/sabr.py) |
-| 6 | SABR calibration with JAX | Draft | [`jax_finance/sabr.py`](jax_finance/sabr.py) |
-| 7 | PV01 by AD through curve calibration | Write-up in [`docs/pv01_jax.md`](docs/pv01_jax.md) | [`jax_pv01/pv01_jax`](jax_pv01/pv01_jax), demo [`examples/pv01.py`](examples/pv01.py) |
-| 8 | Scale and Serve JAX Models on NVIDIA GPUs | - | - |
-| 9 | Add services layer for REST/GQL/MCP | - | - |
-| 10 | Setup for deployment to cloud | - | - |
+| 6 | [Calibrating SABR in JAX and differentiating through the fit](docs/sabr-implementation-outline.md) 2026-12-03 | Outline | [`jax_finance/sabr.py`](jax_finance/sabr.py), [`examples/sabr_figures_plot.py`](examples/sabr_figures_plot.py), [`examples/sabr_figures_calibrate.py`](examples/sabr_figures_calibrate.py) |
+| 7 | SABR calibration with JAX | Draft | [`jax_finance/sabr.py`](jax_finance/sabr.py) |
+| 8 | PV01 by AD through curve calibration | Write-up in [`docs/pv01_jax.md`](docs/pv01_jax.md) | [`jax_pv01/pv01_jax`](jax_pv01/pv01_jax), demo [`examples/pv01.py`](examples/pv01.py) |
+| 9 | Scale and Serve JAX Models on NVIDIA GPUs | - | - |
+| 10 | Add services layer for REST/GQL/MCP | - | - |
+| 11 | Setup for deployment to cloud | - | - |
 
 ## Quickstart
 
