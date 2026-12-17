@@ -125,3 +125,26 @@ def market_quote_vega(quotes, F, K, T, r_d, beta=1.0, is_call=True, **calibratio
     return 0.01 * jax.grad(pv_from_quotes)(
         jnp.asarray(quotes, dtype=float), F, K, T, r_d, beta, is_call, **calibration
     )
+
+
+def market_quote_parameter_jacobian(quotes, F, T, beta=1.0, **calibration):
+    """
+    Change in each calibrated parameter per 1 vol point in each quote: a 3x5
+    matrix, rows (alpha, rho, nu), columns in the order of `QUOTE_LABELS`.
+    Forward mode, five passes through the implicit-function rule. NaN if the
+    calibration did not converge.
+    """
+    fit = partial(calibrate_sabr_from_quotes, F=F, T=T, beta=beta, **calibration)
+    return 0.01 * jax.jacfwd(fit)(jnp.asarray(quotes, dtype=float))
+
+
+def market_quote_gamma(quotes, F, K, T, r_d, beta=1.0, is_call=True, **calibration):
+    """
+    Price cross-gamma to the quotes, per vol point squared: a symmetric 5x5
+    matrix in the order of `QUOTE_LABELS`, taken through the calibration. The
+    second-order P&L for quote moves d (vol points) is 0.5 d' G d.
+    """
+    def _pv(quotes):
+        return pv_from_quotes(quotes, F, K, T, r_d, beta, is_call, **calibration)
+
+    return 1e-4 * jax.hessian(_pv)(jnp.asarray(quotes, dtype=float))

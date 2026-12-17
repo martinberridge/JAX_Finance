@@ -44,6 +44,18 @@ def black_price(F, K, T, r_d, sigma, is_call=True):
 
     return jnp.where(is_call, call_price, put_price)
 
+
+def black_price_from_spot(S, K, T, r_d, r_f, sigma, is_call=True):
+    """
+    Black-76 price from FX spot: F = S exp((r_d - r_f) T). Differentiating this
+    instead of `black_price` gives spot delta and separate domestic and
+    foreign rho, because the rates now move the forward as well as the
+    discount factor.
+    """
+    F = S * jnp.exp((r_d - r_f) * T)
+    return black_price(F, K, T, r_d, sigma, is_call)
+
+
 def compute_greeks_single(F, K, T, r_d, sigma, is_call=True):
     """
     Price and all Greeks for one option, scaled as in the module docstring.

@@ -1,7 +1,8 @@
 """
 JAX pricing kernels for the "autodiff for Greeks" blog series: Black-76
-price and Greeks, SABR implied vol and calibration, and quote risk through
-the SABR calibration.
+price and Greeks, SABR implied vol and calibration, SABR Greeks through the
+formula (naive, SABR and Bartlett deltas, parameter sensitivities), and quote
+risk through the SABR calibration.
 
 Importing this package turns on `jax_enable_x64`. That is a process-wide
 JAX setting, so it also applies to the caller's own JAX code, the same as
@@ -19,6 +20,7 @@ from .black import (
     FXOptionPricer,
     batch_price_and_greeks,
     black_price,
+    black_price_from_spot,
     compute_greeks_single,
 )
 from .sabr import (
@@ -33,13 +35,17 @@ from .sabr import (
 )
 from .sabr_risk import (
     calibrate_sabr_from_quotes,
+    market_quote_gamma,
+    market_quote_parameter_jacobian,
     market_quote_vega,
     pv_from_quotes,
     smile_from_quotes,
 )
+from .sabr_greeks import sabr_greeks, sabr_price
 
 __all__ = [
     "black_price",
+    "black_price_from_spot",
     "compute_greeks_single",
     "batch_price_and_greeks",
     "FXOptionPricer",
@@ -55,4 +61,8 @@ __all__ = [
     "calibrate_sabr_from_quotes",
     "pv_from_quotes",
     "market_quote_vega",
+    "market_quote_parameter_jacobian",
+    "market_quote_gamma",
+    "sabr_price",
+    "sabr_greeks",
 ]
