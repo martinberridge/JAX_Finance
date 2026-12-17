@@ -15,6 +15,7 @@ automatic differentiation instead of by hand or by bumping. It covers three prob
 ```
 ├── jax_finance/   Black-76 and SABR kernels; FX market-data helpers in jax_finance.fx
 ├── jax_pv01/      Swap PV01: the pv01_jax kernel, its NumPy reference, data, tests, benchmarks
+├── jax_finance_mcp/  Read-only MCP server over both kernels, for agents (see "MCP server")
 ├── examples/      Runnable demos: black.py, sabr.py, pv01.py
 ├── tests/         Tests for jax_finance
 ├── docs/          Source of the GitHub Pages blog, plus the PV01 write-up
@@ -140,7 +141,7 @@ vary between runs. The full tables are in
 | 7 | SABR in JAX: Greeks and quote risk through the calibration | Draft | [`jax_finance/sabr.py`](jax_finance/sabr.py) |
 | 8 | PV01 by AD through curve calibration | Write-up in [`docs/pv01_jax.md`](docs/pv01_jax.md) | [`jax_pv01/pv01_jax`](jax_pv01/pv01_jax), demo [`examples/pv01.py`](examples/pv01.py) |
 | 9 | Scale and Serve JAX Models on NVIDIA GPUs | - | - |
-| 10 | Add services layer for REST/GQL/MCP | - | - |
+| 10 | Add services layer for REST/GQL/MCP | MCP server built (plan Phases 0–1); see [`notes/mcp-layer-plan.md`](notes/mcp-layer-plan.md) | [`jax_finance_mcp/`](jax_finance_mcp/) |
 | 11 | Setup for deployment to cloud | - | - |
 
 ## Quickstart
@@ -168,3 +169,56 @@ python examples/sabr.py              # SABR calibration: synthetic smiles, then 
   is a process-wide JAX setting.
 - The first call of each compiled function includes JIT compilation, 2–20 s per
   interpolator for the PV01 functions.
+
+## MCP server
+
+[`jax_finance_mcp/`](jax_finance_mcp/) serves the pricing and risk functions to an AI agent
+over the [Model Context Protocol](https://modelcontextprotocol.io). The agent decides what
+to compute and explains the result; every number comes from the JAX kernels. The tools are
+read-only: nothing books or changes a trade.
+
+```bash
+pip install -e jax_pv01 && pip install -e ".[mcp]"
+python -m jax_finance_mcp            # stdio server; logs go to stderr
+
+# Register it with Claude Code, then ask it questions
+claude mcp add jax-finance -- "$PWD/jax_env/bin/python" -m jax_finance_mcp
+
+# Or call the tools by hand, without an LLM
+npx @modelcontextprotocol/inspector jax_env/bin/python -m jax_finance_mcp
+```
+
+| Tool | What it returns |
+|---|---|
+| `list_market_data` | GBP curve quotes and labels, EUR/USD smiles, conventions and units |
+| `calibrate_curves` | A `curve_id`, convergence, and node quotes and zero rates |
+| `swap_pv01`, `parallel_pv01`, `cross_gamma`, `portfolio_pv01` | Swap PV and market-quote risk in GBP per bp (per bp² for gamma) |
+| `price_option` | Black-76 price and Greeks |
+| `black_greeks` | Black-76 Greeks to third order, from a forward or from spot and a foreign rate, as raw derivatives and in market units |
+| `calibrate_smile` | SABR fit to a EUR/USD smile, with per-point residuals and RMSE; points can be excluded |
+| `sabr_greeks` | Naive, SABR and Bartlett deltas, dV/dα, dV/dρ, dV/dν and the Hessian; the strike can be a smile point such as `25d_put` |
+| `sabr_quote_risk` | Change in α, ρ, ν per vol point in each smile quote and, given a strike, the option's quote vega and cross-gamma |
+| `fx_option_quote_vega` | FX option PV, USD per vol point to each smile quote, and the quote cross-gamma |
+| `what_if` | Full revaluation of a swap or FX option under shifted quotes |
+| `blog_examples` | The blog posts' worked examples as ready-made tool calls, with the values each post prints |
+
+Try: *"If the 10y swap rate rises 5bp and the 30y 8bp, what's the P&L on the example swap,
+and how much of it do PV01 and gamma explain?"*
+
+- A `curve_id` such as `gbp-20160801:linear:GBP-IRS6M-10Y=+5` spells out the interpolator
+  and quote shifts, so any server process can rebuild the curves from it.
+- The server compiles its kernels in the background when it starts. On a laptop CPU the
+  linear curves and FX are ready in about 30 s, the Greek tools in about 40 s, and the
+  `dq` and `ncs` interpolators in about 2 minutes. A tool called earlier compiles on
+  first use. Set
+  `JAX_FINANCE_MCP_SKIP_WARMUP=1` to skip it, or `JAX_FINANCE_MCP_WARM_TENORS=8y,10y` to
+  choose the swap tenors it warms.
+- Set `JAX_FINANCE_MCP_LOG_FILE` to a path to keep the server's log there as well as on
+  stderr.
+- FX expiries are measured from 2026-01-02, an assumed date: the sample EUR/USD data has
+  none.
+- `pytest tests/test_mcp.py` checks the numbers through a real MCP client, including
+  bump-and-recalibrate against AD PV01, every value in `blog_examples` against the post
+  that prints it, and a stdio round trip.
+- [`examples/mcp_demo.md`](examples/mcp_demo.md) is a 20-minute walkthrough with expected
+  answers.

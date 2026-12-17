@@ -17,6 +17,7 @@ dependencies = [
 
 [project.optional-dependencies]
 fx = ["QuantLib", "scipy>=1.10", "polars"]
+mcp = ["jax-finance[fx]", "mcp>=2.3,<3"]
 dev = ["pytest>=7.0"]
 
 [tool.setuptools.packages.find]
