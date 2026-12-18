@@ -39,9 +39,9 @@ _POSTS = {
     7: {
         "part": 7,
         "title": "SABR in JAX: Greeks and quote risk through the calibration",
-        "date": None,
-        "status": "draft (numbers from the outline)",
-        "source": "docs/sabr-implementation-outline.md",
+        "date": "2026-12-10",
+        "status": "published",
+        "source": "docs/_posts/2026-12-10-SABR-In-JAX-Risk.md",
     },
 }
 
@@ -79,13 +79,14 @@ def _rmse_example(beta: float, row: dict[str, float]) -> dict:
     }
 
 
-def _delta_call(beta: float, point: str, naive: float, sabr: float, bartlett: float) -> dict:
+def _delta_call(beta: float, point: str, hagan: float, bartlett: float) -> dict:
+    # The post's naive delta is Black at the market vol for the strike; the
+    # tool's is Black at the SABR vol, so it isn't compared (see part7-deltas).
     return {
         "tool": "sabr_greeks",
         "arguments": {"smile": {"tenor": "1y", "rate_pct": 5.0, "beta": beta}, "strike": point},
         "published": [
-            _value("deltas.naive", naive, 3),
-            _value("deltas.sabr", sabr, 3),
+            _value("deltas.sabr", hagan, 3),
             _value("deltas.bartlett", bartlett, 3),
         ],
     }
@@ -195,17 +196,41 @@ EXAMPLES: list[dict[str, Any]] = [
     {
         "id": "part7-deltas",
         "post": _POSTS[7],
-        "description": "Beta changes the SABR delta but far less the Bartlett delta: discounted "
-                       "call deltas at the 1y 25-delta put, ATM and 25-delta call strikes, naive "
-                       "(Black at a fixed vol), SABR and Bartlett, with r = 5%.",
+        "description": "Beta changes the Hagan delta (deltas.sabr: alpha held fixed) but far less "
+                       "the Bartlett delta: discounted call deltas at the 1y 25-delta put, ATM and "
+                       "25-delta call strikes, with r = 5%. The post's naive delta (0.713, 0.476, "
+                       "0.238) is Black at the market vol for each strike; the tool's deltas.naive "
+                       "is Black at the SABR vol, so it differs by the fit's residual (0.714 at the "
+                       "25-delta put) and isn't compared.",
         "calls": [
-            _delta_call(0.5, "25d_put", 0.714, 0.749, 0.744),
-            _delta_call(0.5, "atm", 0.476, 0.470, 0.463),
-            _delta_call(0.5, "25d_call", 0.238, 0.194, 0.189),
-            _delta_call(1.0, "25d_put", 0.714, 0.759, 0.741),
-            _delta_call(1.0, "atm", 0.476, 0.484, 0.462),
-            _delta_call(1.0, "25d_call", 0.238, 0.203, 0.186),
+            _delta_call(0.5, "25d_put", 0.749, 0.744),
+            _delta_call(0.5, "atm", 0.470, 0.463),
+            _delta_call(0.5, "25d_call", 0.194, 0.189),
+            _delta_call(1.0, "25d_put", 0.759, 0.741),
+            _delta_call(1.0, "atm", 0.484, 0.462),
+            _delta_call(1.0, "25d_call", 0.203, 0.186),
         ],
+    },
+    {
+        "id": "part7-formula-greeks",
+        "post": _POSTS[7],
+        "description": "The 1y 1.15 call at beta = 1, r = 5%: the fitted parameters, the SABR vol "
+                       "at the strike, the price, and the price's sensitivity to alpha, rho and nu "
+                       "through the formula (raw derivatives, per unit notional).",
+        "calls": [{
+            "tool": "sabr_greeks",
+            "arguments": {"smile": {"tenor": "1y", "rate_pct": 5.0, "beta": 1.0}, "strike": 1.15},
+            "published": [
+                _value("parameters.alpha", 0.0629, 4),
+                _value("parameters.rho", -0.0735, 4),
+                _value("parameters.nu", 0.773, 3),
+                _value("vol_pct", 6.77, 2),
+                _value("price", 0.011524, 6),
+                _value("parameter_sensitivities.dV_dalpha", 0.3505, 4),
+                _value("parameter_sensitivities.dV_drho", 0.006195, 6),
+                _value("parameter_sensitivities.dV_dnu", 0.004821, 6),
+            ],
+        }],
     },
     {
         "id": "part7-parameter-jacobian",
@@ -222,13 +247,19 @@ EXAMPLES: list[dict[str, Any]] = [
     {
         "id": "part7-quote-vega",
         "post": _POSTS[7],
-        "description": "dPV/dATM of the 1y 1.15 call through the calibration, with r = 5%. The "
-                       "outline prints 0.3252 per unit of quote (a decimal vol); the tool reports "
-                       "per vol point, 100 times smaller.",
+        "description": "The 1y 1.15 call's price change per vol point in each quote, through the "
+                       "calibration, with r = 5%. The ATM vega dominates, then the 25-delta "
+                       "butterfly. The post's bump table prints the ATM value unscaled, 0.3252 per "
+                       "unit of quote, 100 times larger.",
         "calls": [{
             "tool": "sabr_quote_risk",
             "arguments": {"smile": {"tenor": "1y", "rate_pct": 5.0, "beta": 1.0}, "strike": 1.15},
-            "published": [_value("vega_per_vol_point.atm", 0.003252, 6)],
+            "published": [
+                _value("price", 0.011524, 6),
+                *(_value(f"vega_per_vol_point.{q}", v, 6) for q, v in (
+                    ("atm", 0.003252), ("rr25", 0.000575), ("bf25", 0.001581),
+                    ("rr10", 0.000428), ("bf10", 0.000247))),
+            ],
         }],
     },
 ]
