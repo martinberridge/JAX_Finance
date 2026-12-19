@@ -108,7 +108,7 @@ All are exported from `jax_finance`.
   A test fails if a tool is added without such a check.
 - **`tests/test_sabr_greeks.py`** checks the new library functions against bumps and
   against the Part 7 outline's tables.
-- The full root suite passes: 121 tests in about 5 minutes.
+- The full root suite passes: 143 tests in about 7 minutes.
 
 ### Known limitations
 
