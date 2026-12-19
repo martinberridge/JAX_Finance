@@ -54,6 +54,19 @@ shows. The agent's wording will vary; the numbers shouldn't.
 **A correct answer** lists two GBP curves (10 OIS quotes, 9 LIBOR 6M quotes), the three
 interpolators, and 16 EUR/USD tenors with forwards and smile quotes.
 
+**The same data as resources.** Type `@` and pick `jax-finance:market://gbp-20160801/curves`
+from the list, or type it in full:
+
+> @jax-finance:market://gbp-20160801/curves What instrument is each LIBOR curve node, and
+> what's the 10-year quote?
+
+**A correct answer,** read from the resource without a tool call: the LIBOR 6M curve has
+one fixing (`GBP-FIX-L6M`, 0.57969%) and eight swaps (`GBP-IRS6M-1Y` to `-30Y`, convention
+`GBP-FIXED-6M-LIBOR-6M`). The 10-year swap is `GBP-IRS6M-10Y` at 0.84%. Both curves are
+Act/365F with flat extrapolation. The other resources are `market://eurusd/smiles`, with
+each tenor's strikes and vols, and `curves://<curve_id>`, with a curve set's calibrated
+nodes.
+
 ### 2. Price and risk a swap
 
 > What's the PV of the example swap, and its PV01 to each market quote?
@@ -292,4 +305,5 @@ table prints the ATM value as 0.3252: that's per unit of decimal vol, 100 times 
 | The first answer takes a minute | The server is still compiling. Everything, including the `dq` and `ncs` curves, is ready after about 2 minutes. |
 | Different numbers for FX | The expected values assume expiries from 2026-01-02, set in `jax_finance_mcp/market.py`. |
 | You want to see what the server did | Register it with a log file: `claude mcp add jax-finance -e JAX_FINANCE_MCP_LOG_FILE="$HOME/.cache/jax-finance-mcp/server.log" -- "$PWD/jax_env/bin/python" -m jax_finance_mcp`. The log has each tool call, its duration, and any rejected input. |
+| The `@` list has no `jax-finance:` resources | The session is running an older copy of the server; reconnect it in `/mcp`. |
 | The demo's tools are missing (`black_greeks`, `sabr_greeks`, …) | The session is running an older copy of the server. Reconnect it in `/mcp`, or start a new session. |

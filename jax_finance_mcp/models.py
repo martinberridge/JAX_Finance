@@ -73,10 +73,19 @@ class BlackGreeksOption(BaseModel):
     option_type: Literal["call", "put"] = "call"
 
 
+class SabrParameters(BaseModel):
+    """Fixed SABR parameters (beta is the smile's)."""
+
+    alpha: float = Field(gt=0, description="Vol level, e.g. 0.0629")
+    rho: float = Field(gt=-1, lt=1, description="Spot-vol correlation, e.g. -0.07")
+    nu: float = Field(ge=0, description="Vol of vol, e.g. 0.77")
+
+
 class Smile(BaseModel):
     """
     A SABR smile: a EUR/USD tenor from the market data, an explicit market, or a tenor
-    with some inputs overridden (e.g. the blog's 5% rate). Explicit fields win.
+    with some inputs overridden (e.g. the blog's 5% rate). Explicit fields win. With
+    `parameters`, the smile is those parameters instead of a fit to the quotes.
     """
 
     tenor: str | None = Field(None, description="EUR/USD tenor, e.g. '1y'")
@@ -87,6 +96,9 @@ class Smile(BaseModel):
     expiry_years: float | None = None
     rate_pct: float | None = Field(None, description="Domestic discount rate, percent")
     beta: float = Field(1.0, description="SABR beta; 1 is the usual FX choice")
+    parameters: SabrParameters | None = Field(
+        None, description="Fixed alpha, rho, nu instead of calibrating to the quotes; then "
+                          "quotes are needed only for a smile-point strike such as 'atm'")
 
 
 StrikeSpec = Annotated[
@@ -102,6 +114,7 @@ __all__ = [
     "Instrument",
     "BlackOption",
     "BlackGreeksOption",
+    "SabrParameters",
     "Smile",
     "StrikeSpec",
 ]

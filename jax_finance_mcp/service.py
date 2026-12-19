@@ -130,7 +130,110 @@ def list_market_data() -> dict:
             "cross_gamma": "GBP per bp^2; second-order P&L is 0.5 * d' G d with d in bp",
             "fx vega": "USD per vol point, per quote",
         },
+        "resources": RESOURCES,
     }
+
+
+# The MCP resources, by URI. The same content as these functions return, for
+# clients that show resources to the agent; list_market_data stays for those
+# that don't.
+RATES_MARKET_URI = f"market://{ids.BASE_MARKET}/curves"
+FX_MARKET_URI = "market://eurusd/smiles"
+CURVES_URI_TEMPLATE = "curves://{+curve_id}"
+
+RESOURCES = {
+    RATES_MARKET_URI: "GBP curve definitions: each curve's role, day count, extrapolation, "
+                      "interpolator per setting, and nodes with instrument type, convention, "
+                      "tenor and base quote",
+    FX_MARKET_URI: "EUR/USD smiles: per tenor the forward, expiry, five quotes, and the five "
+                   "smile points' strikes and vols",
+    CURVES_URI_TEMPLATE: "Calibrated curve nodes (quote and zero rate) for a curve_id, e.g. "
+                         f"curves://{DEFAULT_CURVE_ID}",
+}
+
+_INTERPOLATOR_NOTES = {
+    "linear": "linear in zero rate",
+    "dq": "double quadratic",
+    "ncs": "natural cubic spline",
+}
+
+
+def rates_market() -> dict:
+    """
+    The GBP curve definitions and base quotes, for the market resource: the
+    curve group, each curve's role and settings, the interpolator each
+    setting uses, and every node's instrument, convention, tenor, time in
+    years and quote in percent.
+    """
+    problem = market.gbp_problem("linear")
+    definitions = {name: market.gbp_definition(name) for name in ids.INTERPOLATORS}
+    base = definitions["linear"]
+    index = {label: i for i, label in enumerate(problem.quote_labels)}
+    curves = []
+    for spec in problem.curves:
+        definition = base.curves[spec.name]
+        settings = definition.settings
+        curves.append({
+            "name": spec.name,
+            "role": "discount" if spec.name == problem.discount_curve else "forward",
+            "used_for": [f"{e.curve_type} {e.reference}" for e in base.entries
+                         if e.curve_name == spec.name],
+            "value_type": settings.value_type,
+            "day_count": settings.day_count,
+            "extrapolation": {"left": settings.left_extrapolator,
+                              "right": settings.right_extrapolator},
+            "interpolator_by_setting": {
+                name: d.curves[spec.name].settings.interpolator for name, d in definitions.items()
+            },
+            "nodes": [
+                {
+                    "label": node.label,
+                    "instrument": node.node_type,
+                    "convention": node.convention,
+                    "tenor": node.time,
+                    "time_years": float(x),
+                    "quote_pct": float(problem.q0[index[node.label]]) / PERCENT,
+                }
+                for node, x in zip(definition.nodes, np.asarray(spec.x_nodes))
+            ],
+        })
+    return {
+        "currency": "GBP",
+        "valuation_date": market.RATES_VALUATION_DATE.isoformat(),
+        "curve_group": base.group_name,
+        "interpolators": _INTERPOLATOR_NOTES,
+        "default_curve_id": DEFAULT_CURVE_ID,
+        "curve_id_format": f"{ids.BASE_MARKET}:<interpolator>[:<quote label>=<shift bp>,...]",
+        "curves": curves,
+    }
+
+
+def fx_market() -> dict:
+    """
+    The EUR/USD market, for the market resource: spot, rates, and per tenor
+    the forward, expiry, quotes (vol points) and the five smile points'
+    strikes and vols, with the quoting conventions.
+    """
+    summary = market.fx_summary()
+    for row in summary["tenors"]:
+        s = market.fx_slice(row["tenor"])
+        strikes, vols = smile_from_quotes(jnp.asarray(s.quotes), s.forward, s.expiry_years)
+        row["smile_points"] = [
+            {"point": p, "strike": float(k), "vol_pct": float(v) / VOL_POINT}
+            for p, k, v in zip(SMILE_POINTS, np.asarray(strikes), np.asarray(vols))
+        ]
+    summary["conventions"] = ("forward deltas, premium unadjusted, delta-neutral ATM strike, "
+                              "butterflies as smile strangles; prices in USD per EUR")
+    return summary
+
+
+def curve_nodes(curve_id: str) -> dict:
+    """
+    The calibrated nodes for a curve_id, for the curves:// resource: the
+    same content as calibrate_curves, keyed by the canonical ID.
+    """
+    interpolator, shifts = ids.decode(curve_id)
+    return calibrate_curves(interpolator, shifts)
 
 
 # --------------------------------------------------------------------------
@@ -518,8 +621,11 @@ def black_greeks(option: BlackGreeksOption, order: int = 2) -> dict:
     return result
 
 
-def _resolve_smile(smile: Smile, need_rate: bool):
-    """(quotes as decimals, forward, expiry, rate or None, inputs echo) for a Smile."""
+def _resolve_smile(smile: Smile, need_rate: bool, need_quotes: bool = True):
+    """
+    (quotes as decimals or None, forward, expiry, rate or None, inputs echo)
+    for a Smile. Quotes may be missing only when `need_quotes` is false.
+    """
     if smile.tenor is not None:
         base = market.fx_slice(smile.tenor)
         quotes = dict(zip(QUOTE_LABELS, base.quotes))
@@ -535,19 +641,22 @@ def _resolve_smile(smile: Smile, need_rate: bool):
     expiry = smile.expiry_years if smile.expiry_years is not None else expiry
     rate = smile.rate_pct * PERCENT if smile.rate_pct is not None else rate
     missing = [name for name, v in (("forward", forward), ("expiry_years", expiry)) if v is None]
-    missing += [f"quotes_vol_points.{k}" for k in QUOTE_LABELS if k not in quotes]
+    absent = [f"quotes_vol_points.{k}" for k in QUOTE_LABELS if k not in quotes]
+    if need_quotes or len(absent) < len(QUOTE_LABELS):
+        missing += absent  # a partial set of quotes is always an error
     if need_rate and rate is None:
         missing.append("rate_pct")
     if missing:
         raise InputError(f"give a tenor or these inputs: {missing}")
-    q = jnp.asarray([quotes[k] for k in QUOTE_LABELS])
+    q = None if absent else jnp.asarray([quotes[k] for k in QUOTE_LABELS])
     echo = {
         "tenor": smile.tenor,
         "forward": float(forward),
         "expiry_years": float(expiry),
         "rate_pct": None if rate is None else float(rate) / PERCENT,
         "beta": smile.beta,
-        "quotes_vol_points": {k: float(v) / VOL_POINT for k, v in zip(QUOTE_LABELS, q)},
+        "quotes_vol_points": None if q is None else {
+            k: float(v) / VOL_POINT for k, v in zip(QUOTE_LABELS, q)},
     }
     return q, float(forward), float(expiry), rate, echo
 
@@ -557,6 +666,9 @@ def _resolve_strike(strike, q, forward, expiry) -> tuple[float, str | None]:
         point = strike.strip().lower()
         if point not in SMILE_POINTS:
             raise InputError(f"strike {strike!r} is not a number or one of {list(SMILE_POINTS)}")
+        if q is None:
+            raise InputError("a smile-point strike needs the smile quotes; give a tenor or "
+                             "quotes_vol_points, or a numeric strike")
         strikes, _ = smile_from_quotes(q, forward, expiry)
         return float(strikes[SMILE_POINTS.index(point)]), point
     return float(strike), None
@@ -572,18 +684,24 @@ def _sabr_parameters(q, forward, expiry, beta) -> tuple[float, float, float]:
 def sabr_greeks(smile: Smile, strike, option_type: str = "call") -> dict:
     """
     SABR Greeks through the formula, per unit notional, with (alpha, rho, nu)
-    calibrated to the smile: price, the SABR vol at the strike, the naive,
-    SABR and Bartlett deltas, dV/dalpha, dV/drho, dV/dnu, and the Hessian in
-    (F, alpha, rho, nu). Raw derivatives.
+    calibrated to the smile, or as given in `smile.parameters`: price, the
+    SABR vol at the strike, the naive, SABR and Bartlett deltas, dV/dalpha,
+    dV/drho, dV/dnu, and the Hessian in (F, alpha, rho, nu). Raw derivatives.
     """
-    q, forward, expiry, rate, echo = _resolve_smile(smile, need_rate=True)
+    fixed = smile.parameters
+    q, forward, expiry, rate, echo = _resolve_smile(
+        smile, need_rate=True, need_quotes=fixed is None or isinstance(strike, str))
     K, point = _resolve_strike(strike, q, forward, expiry)
-    alpha, rho, nu = _sabr_parameters(q, forward, expiry, smile.beta)
+    if fixed is None:
+        alpha, rho, nu = _sabr_parameters(q, forward, expiry, smile.beta)
+    else:
+        alpha, rho, nu = fixed.alpha, fixed.rho, fixed.nu
     g = _sabr_greeks(forward, K, expiry, rate, alpha, smile.beta, rho, nu,
                      is_call=option_type == "call")
     return {
         "inputs": {**echo, "strike": K, "smile_point": point, "option_type": option_type},
-        "parameters": {"alpha": alpha, "beta": smile.beta, "rho": rho, "nu": nu},
+        "parameters": {"alpha": alpha, "beta": smile.beta, "rho": rho, "nu": nu,
+                       "source": "calibrated" if fixed is None else "given"},
         "price": float(g["price"]),
         "vol_pct": float(g["vol"]) / PERCENT,
         "deltas": {"naive": float(g["naive_delta"]), "sabr": float(g["sabr_delta"]),
@@ -605,6 +723,9 @@ def sabr_quote_risk(smile: Smile, strike=None, option_type: str = "call") -> dic
     the option's price, vega to each quote per vol point and quote cross-gamma
     per vol point squared, per unit notional.
     """
+    if smile.parameters is not None:
+        raise InputError("sabr_quote_risk differentiates through the fit to the quotes, so it "
+                         "can't take fixed parameters; leave smile.parameters out")
     q, forward, expiry, rate, echo = _resolve_smile(smile, need_rate=strike is not None)
     alpha, rho, nu = _sabr_parameters(q, forward, expiry, smile.beta)
     J = _fx_jacobian(q, forward, expiry, smile.beta)
@@ -726,7 +847,14 @@ def what_if(instrument: Swap | FxOption, shifts: Mapping[str, float],
 __all__ = [
     "DEFAULT_CURVE_ID",
     "SMILE_POINTS",
+    "RATES_MARKET_URI",
+    "FX_MARKET_URI",
+    "CURVES_URI_TEMPLATE",
+    "RESOURCES",
     "list_market_data",
+    "rates_market",
+    "fx_market",
+    "curve_nodes",
     "calibrate_curves",
     "swap_pv01",
     "parallel_pv01",

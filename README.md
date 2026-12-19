@@ -141,7 +141,7 @@ vary between runs. The full tables are in
 | 7 | SABR in JAX: Greeks and quote risk through the calibration | Draft | [`jax_finance/sabr.py`](jax_finance/sabr.py) |
 | 8 | PV01 by AD through curve calibration | Write-up in [`docs/pv01_jax.md`](docs/pv01_jax.md) | [`jax_pv01/pv01_jax`](jax_pv01/pv01_jax), demo [`examples/pv01.py`](examples/pv01.py) |
 | 9 | Scale and Serve JAX Models on NVIDIA GPUs | - | - |
-| 10 | Add services layer for REST/GQL/MCP | MCP server built (plan Phases 0–1); see [`notes/mcp-layer-plan.md`](notes/mcp-layer-plan.md) | [`jax_finance_mcp/`](jax_finance_mcp/) |
+| 10 | Add services layer for REST/GQL/MCP | MCP server built (plan Phases 0–2); see [`notes/mcp-layer-plan.md`](notes/mcp-layer-plan.md) | [`jax_finance_mcp/`](jax_finance_mcp/) |
 | 11 | Setup for deployment to cloud | - | - |
 
 ## Quickstart
@@ -196,11 +196,20 @@ npx @modelcontextprotocol/inspector jax_env/bin/python -m jax_finance_mcp
 | `price_option` | Black-76 price and Greeks |
 | `black_greeks` | Black-76 Greeks to third order, from a forward or from spot and a foreign rate, as raw derivatives and in market units |
 | `calibrate_smile` | SABR fit to a EUR/USD smile, with per-point residuals and RMSE; points can be excluded |
-| `sabr_greeks` | Naive, SABR and Bartlett deltas, dV/dα, dV/dρ, dV/dν and the Hessian; the strike can be a smile point such as `25d_put` |
+| `sabr_greeks` | Naive, SABR and Bartlett deltas, dV/dα, dV/dρ, dV/dν and the Hessian, for a fitted smile or fixed α, ρ, ν; the strike can be a smile point such as `25d_put` |
 | `sabr_quote_risk` | Change in α, ρ, ν per vol point in each smile quote and, given a strike, the option's quote vega and cross-gamma |
 | `fx_option_quote_vega` | FX option PV, USD per vol point to each smile quote, and the quote cross-gamma |
 | `what_if` | Full revaluation of a swap or FX option under shifted quotes |
 | `blog_examples` | The blog posts' worked examples as ready-made tool calls, with the values each post prints |
+
+The market data is also served as MCP resources, as JSON. In Claude Code, mention one as
+`@jax-finance:market://eurusd/smiles`.
+
+| Resource | What it holds |
+|---|---|
+| `market://gbp-20160801/curves` | GBP curve definitions: role, day count, extrapolation, the interpolator in each setting, and each node's instrument, convention, tenor and quote |
+| `market://eurusd/smiles` | EUR/USD per tenor: forward, expiry, the five quotes, and the five smile points' strikes and vols |
+| `curves://{curve_id}` | Calibrated nodes (quote and zero rate) for a `curve_id`, the same as `calibrate_curves` |
 
 Try: *"If the 10y swap rate rises 5bp and the 30y 8bp, what's the P&L on the example swap,
 and how much of it do PV01 and gamma explain?"*
@@ -217,8 +226,14 @@ and how much of it do PV01 and gamma explain?"*
   stderr.
 - FX expiries are measured from 2026-01-02, an assumed date: the sample EUR/USD data has
   none.
-- `pytest tests/test_mcp.py` checks the numbers through a real MCP client, including
-  bump-and-recalibrate against AD PV01, every value in `blog_examples` against the post
-  that prints it, and a stdio round trip.
+- `pytest tests/test_mcp.py tests/test_mcp_golden.py` checks the numbers through a real
+  MCP client. Every tool is checked against an independent reference:
+  - the PV01 goldens for all three interpolators
+  - the Black-76 baseline and QuantLib's SABR vols
+  - bump-and-revalue for every sensitivity
+  - every value in `blog_examples` against the post that prints it
+
+  The tests also cover the resources and a stdio round trip. A test fails if a tool is
+  added without such a check.
 - [`examples/mcp_demo.md`](examples/mcp_demo.md) is a 20-minute walkthrough with expected
   answers.

@@ -31,10 +31,20 @@ FX_PAIR = "EURUSD"
 
 
 @lru_cache(maxsize=None)
+def _gbp_inputs(interpolator: str):
+    config, market_data, _ = load_example_inputs(INTERPOLATORS[interpolator])
+    return config, market_data
+
+
+@lru_cache(maxsize=None)
 def gbp_problem(interpolator: str):
     """The CalibrationProblem for one interpolator ('linear', 'dq' or 'ncs')."""
-    config, market_data, _ = load_example_inputs(INTERPOLATORS[interpolator])
-    return resolve_calibration_problem(config, market_data, RATES_VALUATION_DATE)
+    return resolve_calibration_problem(*_gbp_inputs(interpolator), RATES_VALUATION_DATE)
+
+
+def gbp_definition(interpolator: str):
+    """The curve group definition (curves, settings, nodes) for one interpolator."""
+    return _gbp_inputs(interpolator)[0]
 
 
 @dataclass(frozen=True)
@@ -106,6 +116,7 @@ __all__ = [
     "FX_VALUATION_DATE",
     "FX_PAIR",
     "gbp_problem",
+    "gbp_definition",
     "FxSlice",
     "fx_tenors",
     "fx_slice",

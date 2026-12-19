@@ -13,7 +13,7 @@ import time
 from typing import Any, Literal
 
 from mcp.server.mcpserver import MCPServer
-from mcp.server.mcpserver.exceptions import ToolError
+from mcp.server.mcpserver.exceptions import ResourceError, ToolError
 from mcp_types import ToolAnnotations
 
 from . import service
@@ -25,7 +25,10 @@ Pricing and risk from JAX kernels with exact automatic-differentiation sensitivi
 Read-only: nothing here books or changes trades. Never compute prices or risk yourself;
 call a tool and explain what it returns.
 
-Start with list_market_data to see the quote labels, tenors and units.
+Start with list_market_data to see the quote labels, tenors and units. The same market
+data is also served as resources: market://gbp-20160801/curves (curve definitions and
+quotes), market://eurusd/smiles (smile quotes, strikes and vols) and curves://{curve_id}
+(calibrated nodes).
 Rates: GBP OIS discount and LIBOR 6M forward curves on 2016-08-01. A curve_id names a
 curve set (interpolator plus any quote shifts in bp) and can be passed to any rates tool.
 FX: EUR/USD smiles, one SABR fit per tenor.
@@ -81,6 +84,54 @@ def _tool(fn):
 
     server.tool(annotations=_READ_ONLY)(_wrapper)
     return fn
+
+
+def _resource(uri: str):
+    """
+    Register a function as the JSON resource at `uri` (a URI template if it
+    has parameters). Input errors become `ResourceError`s, whose messages the
+    client sees; reads are logged like tool calls.
+    """
+
+    def _register(fn):
+        @functools.wraps(fn)
+        def _wrapper(*args, **kwargs):
+            start = time.perf_counter()
+            try:
+                result = fn(*args, **kwargs)
+            except InputError as exc:
+                log.warning("resource %s rejected input: %s; arguments %s",
+                            uri, exc, _arguments(kwargs))
+                raise ResourceError(str(exc)) from exc
+            except Exception:
+                log.exception("resource %s failed; arguments %s", uri, _arguments(kwargs))
+                raise
+            log.info("resource %s ok in %.1f ms", uri, 1000 * (time.perf_counter() - start))
+            return result
+
+        server.resource(uri, name=fn.__name__, description=service.RESOURCES[uri],
+                        mime_type="application/json")(_wrapper)
+        return fn
+
+    return _register
+
+
+@_resource(service.RATES_MARKET_URI)
+def gbp_curves() -> dict[str, Any]:
+    """The GBP curve definitions and base quotes on 2016-08-01."""
+    return service.rates_market()
+
+
+@_resource(service.FX_MARKET_URI)
+def eurusd_smiles() -> dict[str, Any]:
+    """The EUR/USD smile quotes, forwards, strikes and vols by tenor."""
+    return service.fx_market()
+
+
+@_resource(service.CURVES_URI_TEMPLATE)
+def curve_nodes(curve_id: str) -> dict[str, Any]:
+    """The calibrated curve nodes for a curve_id."""
+    return service.curve_nodes(curve_id)
 
 
 @_tool
@@ -179,9 +230,11 @@ def sabr_greeks(smile: Smile, strike: StrikeSpec,
                 option_type: Literal["call", "put"] = "call") -> dict[str, Any]:
     """SABR Greeks through the formula, per unit notional, with alpha, rho, nu calibrated
     to the smile (a EUR/USD tenor, explicit inputs, or a tenor with overrides such as
-    rate_pct). Returns the SABR vol, three deltas (naive: Black at a fixed vol; sabr: vol
-    moves on the backbone; bartlett: plus the alpha move rho implies), dV/dalpha, dV/drho,
-    dV/dnu and the Hessian in (F, alpha, rho, nu). strike can be a smile point, e.g. 'atm'."""
+    rate_pct), or fixed by smile.parameters (then forward, expiry_years and rate_pct are
+    enough). Returns the SABR vol, three deltas (naive: Black at the SABR vol, held fixed;
+    sabr: vol moves on the backbone; bartlett: plus the alpha move rho implies), dV/dalpha,
+    dV/drho, dV/dnu and the Hessian in (F, alpha, rho, nu). strike can be a smile point,
+    e.g. 'atm'."""
     return service.sabr_greeks(smile, strike, option_type)
 
 
@@ -196,8 +249,8 @@ def sabr_quote_risk(smile: Smile, strike: StrikeSpec | None = None,
 
 @_tool
 def blog_examples(example_id: str | None = None) -> dict[str, Any]:
-    """The worked examples from the blog posts (Parts 3, 4, 6 and the Part 7 draft) as tool
-    calls with the values each post prints. Use it to reproduce a post's numbers."""
+    """The worked examples from the blog posts (Parts 3, 4, 6 and 7) as tool calls with
+    the values each post prints. Use it to reproduce a post's numbers."""
     return service.blog_examples(example_id)
 
 

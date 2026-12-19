@@ -9,7 +9,11 @@ section says how to run it, and [`examples/mcp_demo.md`](../examples/mcp_demo.md
 guided demo.
 
 **Update (2026-12-04):** the Greek tools and the blog examples from Phase 3 item 4 are
-built ahead of the rest of Phase 3; see that item. Phases 2–5 are otherwise not started.
+built ahead of the rest of Phase 3; see that item.
+
+**Update (2026-12-19):** Phase 2 is built: three resources, and golden tests through the
+server in [`tests/test_mcp_golden.py`](../tests/test_mcp_golden.py). See that phase. The
+rest of Phase 3, and Phases 4–5, are not started.
 
 **Goal:** add a read-only MCP server that wraps the existing JAX pricing and risk code.
 The agent decides what to compute and explains the result. The JAX code does all the
@@ -87,9 +91,9 @@ something you can demo:
 - **Discovery:** a small `list_market_data` tool that returns the available curves,
   tenors, quote dates and vol expiries, so the agent doesn't have to guess them.
 - **Warm-up:** JIT-compile every kernel when the server starts, in a background thread
-  so the client's handshake isn't held up (MCP clients time out slow starts). Measured:
-  the linear curves and FX are ready in about 25 s, all three interpolators in about
-  2 minutes on a laptop CPU. Warm calls take milliseconds. Each new swap tenor compiles
+  so the client's handshake isn't held up (MCP clients time out slow starts). Measured
+  on a laptop CPU (2026-12-04): the linear curves and FX are ready in about 30 s, the
+  Greek tools in about 40 s, and all three interpolators in about 2 minutes. Warm calls take milliseconds. Each new swap tenor compiles
   once, because it changes array shapes; quote shifts never recompile.
 - **One correctness check at the MCP level:** a bump-versus-AD test on `swap_pv01`
   through the tool interface. The full golden suite comes in Phase 2.
@@ -121,6 +125,41 @@ the gap to the full revaluation from about 4% to 0.7%.
 
 **Exit criterion:** the Phase 1 demo runs on market data the agent finds through
 resources, and every tool it calls is covered by a golden test.
+
+**Built 2026-12-19:**
+- **Resources**, each JSON:
+  - `market://gbp-20160801/curves`: the curve definitions. For each curve: its role, day
+    count, extrapolation and the interpolator in each setting; for each node: its
+    instrument, convention, tenor, time in years and quote.
+  - `market://eurusd/smiles`: per tenor, the forward, expiry and quotes, plus the five
+    smile points' strikes and vols.
+  - `curves://{+curve_id}`: the same content as `calibrate_curves`. It needs RFC 6570
+    reserved expansion (`{+…}`), because a plain `{curve_id}` won't match the `,`, `=`
+    and `+` in a shifted ID.
+
+  `list_market_data` lists them. A bad `curve_id` comes back as a resource error naming
+  the problem.
+- **Golden tests through the server** (`tests/test_mcp_golden.py`):
+  - the jax_pv01 PV and PV01 goldens for the example swap, all three interpolators
+  - `tests/golden/black_v0.csv` through both `price_option` and `black_greeks`
+  - QuantLib's SABR vols through `sabr_greeks`: the 68-row golden, plus QuantLib called
+    directly at every fitted smile from `calibrate_smile`, for β = 0.5 and 1
+  - central differences of full revaluations, made through the tools themselves, for
+    `parallel_pv01`, `cross_gamma`, `fx_option_quote_vega`, `sabr_greeks` and
+    `sabr_quote_risk`
+
+  `GOLDEN_COVERAGE` names each tool's independent check, and a test fails if a tool is
+  added without one.
+- **One interface addition:** `Smile.parameters` (α, ρ, ν). With it, `sabr_greeks`
+  evaluates fixed parameters instead of a fit to the quotes. The QuantLib and bump tests
+  need it, and an agent can use it to price a smile it was given.
+  `sabr_quote_risk` rejects it, because its risk is taken through the fit.
+- **Not done:** the SABR calibration-recovery golden (`sabr_calib_*.csv`). It fits
+  13-strike synthetic smiles, and no tool fits arbitrary strikes. `calibrate_smile` is
+  covered by QuantLib at its fitted parameters and by Part 6's RMSE table instead.
+- **Exit criterion met in tests:** `test_pnl_explain_runs_on_resource_data` runs the P&L
+  explain using quote labels read from the rates resource, and step 1 of the demo uses the
+  resource in Claude Code. It hasn't been run with a live agent.
 
 ## Phase 3: Workflow packaging and new workflows
 1. **Package the what-if workflow.** Add an MCP prompt template or a short skill that
@@ -216,3 +255,9 @@ A capstone blog post built on the Phase 3 hedging demo.
   explain uses it.
 - 2026-12-04: the blog examples are served by a `blog_examples` tool, so the agent reads
   each post's inputs from the server instead of quoting them from memory.
+- 2026-12-17: `sabr_greeks` keeps its naive delta as Black at the SABR vol. Part 7 uses
+  the market vol, so that value isn't compared in `blog_examples`; the demo explains the
+  difference.
+- 2026-12-19: SABR vols are tested against QuantLib through `sabr_greeks`, given fixed
+  parameters (`Smile.parameters`), rather than through a separate `sabr_vol` tool. That
+  keeps one SABR tool and also allows bump tests with the parameters held fixed.

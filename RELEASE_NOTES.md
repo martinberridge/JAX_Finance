@@ -32,6 +32,14 @@ expected answer to each question.
 | Scenarios | `what_if`: full revaluation of a swap or FX option under shifted quotes |
 | Blog | `blog_examples`: each post's worked examples as tool calls, with the published values |
 
+**Resources** (JSON; in Claude Code, mention one as `@jax-finance:<uri>`)
+
+| Resource | Holds |
+|---|---|
+| `market://gbp-20160801/curves` | GBP curve definitions, nodes and base quotes |
+| `market://eurusd/smiles` | EUR/USD forwards, quotes, and smile-point strikes and vols by tenor |
+| `curves://{curve_id}` | Calibrated nodes for a curve set |
+
 **What it can do**
 
 - **P&L explain.** An agent can estimate a scenario's P&L from PV01 or vega plus the
@@ -42,7 +50,8 @@ expected answer to each question.
   one reverse-mode pass through the curve calibration. FX option risk is per smile quote
   (ATM, 25- and 10-delta risk reversals and butterflies) in USD per vol point.
 - **Three SABR deltas side by side:** naive (Black at a fixed vol), SABR (the vol moves
-  along the backbone) and Bartlett (plus the α move that ρ implies).
+  along the backbone) and Bartlett (plus the α move that ρ implies). They're available for
+  a smile fitted to the quotes, or for fixed α, ρ, ν (`smile.parameters`).
 - **Scenario curves by name.** A `curve_id` such as
   `gbp-20160801:linear:GBP-IRS6M-10Y=+5` spells out the interpolator and quote shifts, so
   any server process can rebuild the curves from it.
@@ -87,7 +96,16 @@ All are exported from `jax_finance`.
   - `what_if` against the second-order Taylor estimate, for swaps and FX options
   - every published blog value
   - input errors reaching the agent
+  - the resources, against the tools and the source data
   - a stdio round trip with the real server process
+- **`tests/test_mcp_golden.py`** checks every tool against an independent reference,
+  through the server:
+  - the `jax_pv01` PV and PV01 goldens, for all three interpolators
+  - the Black-76 baseline
+  - QuantLib's SABR vols
+  - central differences of full revaluations for every sensitivity
+
+  A test fails if a tool is added without such a check.
 - **`tests/test_sabr_greeks.py`** checks the new library functions against bumps and
   against the Part 7 outline's tables.
 - The full root suite passes: 121 tests in about 5 minutes.
@@ -103,6 +121,6 @@ All are exported from `jax_finance`.
 - **Swaps run a whole number of years.**
 - **`calibrate_smile` can exclude points but not weight them.** Weights need a change to
   `calibrate_sabr`.
-- **Transport is stdio only.** HTTP transport and MCP resources aren't built yet.
+- **Transport is stdio only.** HTTP transport isn't built yet.
 - **There's no hedge tool yet.** It's the next step in
   [`notes/mcp-layer-plan.md`](notes/mcp-layer-plan.md), which lists the remaining work.
