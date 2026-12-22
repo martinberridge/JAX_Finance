@@ -42,8 +42,8 @@ def warm_up(tenors=None) -> None:
     """
     Call every tool's kernels once, so they compile now, not on the agent's
     first question. Covers each interpolator for the given swap tenors
-    (default: JAX_FINANCE_MCP_WARM_TENORS, else 8y), one FX tenor, Black and
-    the Greek tools.
+    (default: JAX_FINANCE_MCP_WARM_TENORS, else 8y), one FX tenor, Black,
+    the Greek tools, and the default hedge candidates on the linear curves.
     Logs timings to stderr. A failure is logged, not raised: the kernels then
     compile on first use.
     """
@@ -52,8 +52,9 @@ def warm_up(tenors=None) -> None:
         tenors = [t.strip() for t in env.split(",") if t.strip()] or list(DEFAULT_TENORS)
     start = time.perf_counter()
     try:
-        # The default (linear) curves and FX first: they're ready in about 25s.
-        # dq and ncs compile more slowly (about 100s together on a laptop CPU).
+        # The default (linear) curves and FX first (about 30s), then the Greek
+        # tools and hedge candidates. dq and ncs compile more slowly (about
+        # 90s together on a laptop CPU).
         _timed("list_market_data", service.list_market_data)
         _warm_rates("linear", tenors)
         option = FxOption(tenor="3m", strike=1.11)
@@ -68,6 +69,8 @@ def warm_up(tenors=None) -> None:
                                      vol_pct=10.0), 3)
         _timed("sabr_greeks 1y", service.sabr_greeks, Smile(tenor="1y"), "atm")
         _timed("sabr_quote_risk 1y", service.sabr_quote_risk, Smile(tenor="1y"), 1.15)
+        # Each default hedge tenor is a new swap shape: about 35s on the linear curves.
+        _timed("hedge (default candidates) linear", service.hedge, [Swap(tenor=tenors[0])])
         for interpolator in ids.INTERPOLATORS:
             if interpolator != "linear":
                 _warm_rates(interpolator, tenors)

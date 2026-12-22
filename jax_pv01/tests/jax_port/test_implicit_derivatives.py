@@ -140,8 +140,10 @@ class TestImplicitDerivatives(unittest.TestCase):
                 )
                 quote_count = q0.shape[0]
                 bumps = jnp.eye(quote_count, dtype=q0.dtype) * _FD_STEP
-                up = jax.vmap(lambda q: calibrate(problem, q))(q0 + bumps)
-                down = jax.vmap(lambda q: calibrate(problem, q))(q0 - bumps)
+                # One compiled program for both sides of the difference.
+                recalibrate = jax.jit(jax.vmap(lambda q: calibrate(problem, q)))
+                up = recalibrate(q0 + bumps)
+                down = recalibrate(q0 - bumps)
                 finite_difference = np.asarray((up - down).T / (2.0 * _FD_STEP))
                 np.testing.assert_allclose(
                     jacobian,

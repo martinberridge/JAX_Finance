@@ -46,6 +46,10 @@ class TestStress(unittest.TestCase):
             problem = _problem(suffix)
             swap_arrays = _swap_arrays()
             bumps = jnp.eye(problem.q0.shape[0], dtype=problem.q0.dtype) * STRESS_BUMP
+            # Jitted once per setting, so every scenario reuses the compiled programs.
+            info = jax.jit(lambda q: calibrate_with_info(problem, q))
+            pv01 = jax.jit(lambda q: market_quote_pv01(problem, swap_arrays, q))
+            bumped_pv = jax.jit(jax.vmap(lambda q: pv_from_quotes(problem, swap_arrays, q)))
 
             for scenario_name, quotes in _scenarios(suffix):
                 with self.subTest(
@@ -53,7 +57,7 @@ class TestStress(unittest.TestCase):
                     scenario=scenario_name,
                     check="convergence",
                 ):
-                    _, iterations, max_residual = calibrate_with_info(problem, quotes)
+                    _, iterations, max_residual = info(quotes)
                     self.assertLess(float(max_residual), 1e-14)
                     self.assertLessEqual(int(iterations), 10)
 
@@ -62,21 +66,9 @@ class TestStress(unittest.TestCase):
                     scenario=scenario_name,
                     check="PV01 finite difference",
                 ):
-                    actual = market_quote_pv01(problem, swap_arrays, quotes)
-                    up = jax.vmap(
-                        lambda bumped_q: pv_from_quotes(
-                            problem,
-                            swap_arrays,
-                            bumped_q,
-                        )
-                    )(quotes + bumps)
-                    down = jax.vmap(
-                        lambda bumped_q: pv_from_quotes(
-                            problem,
-                            swap_arrays,
-                            bumped_q,
-                        )
-                    )(quotes - bumps)
+                    actual = pv01(quotes)
+                    up = bumped_pv(quotes + bumps)
+                    down = bumped_pv(quotes - bumps)
                     finite_difference = (up - down) / 2.0
                     np.testing.assert_allclose(
                         np.asarray(actual),

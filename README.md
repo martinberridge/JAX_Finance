@@ -141,7 +141,7 @@ vary between runs. The full tables are in
 | 7 | SABR in JAX: Greeks and quote risk through the calibration | Draft | [`jax_finance/sabr.py`](jax_finance/sabr.py) |
 | 8 | PV01 by AD through curve calibration | Write-up in [`docs/pv01_jax.md`](docs/pv01_jax.md) | [`jax_pv01/pv01_jax`](jax_pv01/pv01_jax), demo [`examples/pv01.py`](examples/pv01.py) |
 | 9 | Scale and Serve JAX Models on NVIDIA GPUs | - | - |
-| 10 | Add services layer for REST/GQL/MCP | MCP server built (plan Phases 0–2); see [`notes/mcp-layer-plan.md`](notes/mcp-layer-plan.md) | [`jax_finance_mcp/`](jax_finance_mcp/) |
+| 10 | Add services layer for REST/GQL/MCP | MCP server built (plan Phases 0–3); see [`notes/mcp-layer-plan.md`](notes/mcp-layer-plan.md) | [`jax_finance_mcp/`](jax_finance_mcp/) |
 | 11 | Setup for deployment to cloud | - | - |
 
 ## Quickstart
@@ -152,7 +152,7 @@ source jax_env/bin/activate
 pip install -e ".[fx,dev]"           # jax_finance, the FX helpers (QuantLib, SciPy, Polars), pytest
 pip install -e "jax_pv01[bench]"     # pv01_jax and the Strata-port layers, matplotlib
 
-pytest                               # root suite: Black, SABR, FX and regression tests (about four minutes)
+pytest                               # root suite: Black, SABR, FX and regression tests (about eight minutes)
 (cd jax_pv01 && python -m unittest discover -s tests -t .)
 python examples/pv01.py              # PV and PV01 table for each interpolator
 python examples/black.py             # Black-76 price and Greeks
@@ -193,9 +193,10 @@ npx @modelcontextprotocol/inspector jax_env/bin/python -m jax_finance_mcp
 | `list_market_data` | GBP curve quotes and labels, EUR/USD smiles, conventions and units |
 | `calibrate_curves` | A `curve_id`, convergence, and node quotes and zero rates |
 | `swap_pv01`, `parallel_pv01`, `cross_gamma`, `portfolio_pv01` | Swap PV and market-quote risk in GBP per bp (per bp² for gamma) |
+| `hedge` | Least-squares hedge of a swap book's PV01 with candidate swaps (default: par swaps at every LIBOR tenor), with the residual risk and the hedge trades |
 | `price_option` | Black-76 price and Greeks |
 | `black_greeks` | Black-76 Greeks to third order, from a forward or from spot and a foreign rate, as raw derivatives and in market units |
-| `calibrate_smile` | SABR fit to a EUR/USD smile, with per-point residuals and RMSE; points can be excluded |
+| `calibrate_smile` | SABR fit to a EUR/USD smile, with per-point residuals, RMSE, and butterfly and calendar arbitrage checks; points can be excluded |
 | `sabr_greeks` | Naive, SABR and Bartlett deltas, dV/dα, dV/dρ, dV/dν and the Hessian, for a fitted smile or fixed α, ρ, ν; the strike can be a smile point such as `25d_put` |
 | `sabr_quote_risk` | Change in α, ρ, ν per vol point in each smile quote and, given a strike, the option's quote vega and cross-gamma |
 | `fx_option_quote_vega` | FX option PV, USD per vol point to each smile quote, and the quote cross-gamma |
@@ -211,15 +212,30 @@ The market data is also served as MCP resources, as JSON. In Claude Code, mentio
 | `market://eurusd/smiles` | EUR/USD per tenor: forward, expiry, the five quotes, and the five smile points' strikes and vols |
 | `curves://{curve_id}` | Calibrated nodes (quote and zero rate) for a `curve_id`, the same as `calibrate_curves` |
 
+Four workflows are served as MCP prompts. Each fixes the steps and the report format. In
+Claude Code they're slash commands, e.g. `/mcp__jax-finance__calibration_qa 3m 1`.
+
+| Prompt | Workflow |
+|---|---|
+| `pnl_explain` | P&L explain: first- and second-order estimate, full revaluation, gap |
+| `hedge_book` | Hedge a swap book, check it with `portfolio_pv01`, explain the residual |
+| `calibration_qa` | SABR fit quality, arbitrage checks, a leave-one-out refit, a recommendation |
+| `explain_greeks` | Answer a blog reader's question by running the posts' examples |
+
+`python examples/run_mcp_evals.py` lists five scripted scenarios with known answers, one or
+more per workflow. `--run` sends them through `claude -p` and grades each reply on the
+numbers it must contain; that calls a model, so it costs money (capped per scenario by
+`--max-budget-usd`).
+
 Try: *"If the 10y swap rate rises 5bp and the 30y 8bp, what's the P&L on the example swap,
 and how much of it do PV01 and gamma explain?"*
 
 - A `curve_id` such as `gbp-20160801:linear:GBP-IRS6M-10Y=+5` spells out the interpolator
   and quote shifts, so any server process can rebuild the curves from it.
 - The server compiles its kernels in the background when it starts. On a laptop CPU the
-  linear curves and FX are ready in about 30 s, the Greek tools in about 40 s, and the
-  `dq` and `ncs` interpolators in about 2 minutes. A tool called earlier compiles on
-  first use. Set
+  linear curves and FX are ready in about 30 s, the Greek tools in about 40 s, `hedge`
+  with its default candidates in about 75 s, and the `dq` and `ncs` interpolators in
+  about 3 minutes. A tool called earlier compiles on first use. Set
   `JAX_FINANCE_MCP_SKIP_WARMUP=1` to skip it, or `JAX_FINANCE_MCP_WARM_TENORS=8y,10y` to
   choose the swap tenors it warms.
 - Set `JAX_FINANCE_MCP_LOG_FILE` to a path to keep the server's log there as well as on
@@ -234,6 +250,7 @@ and how much of it do PV01 and gamma explain?"*
   - every value in `blog_examples` against the post that prints it
 
   The tests also cover the resources and a stdio round trip. A test fails if a tool is
-  added without such a check.
+  added without such a check. `tests/test_mcp_workflows.py` covers the hedge tool, the
+  arbitrage checks, the prompts and the evals' answer keys.
 - [`examples/mcp_demo.md`](examples/mcp_demo.md) is a 20-minute walkthrough with expected
   answers.

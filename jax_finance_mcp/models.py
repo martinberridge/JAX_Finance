@@ -27,6 +27,17 @@ class Swap(BaseModel):
     direction: Literal["pay_fixed", "receive_fixed"] = "pay_fixed"
 
 
+class HedgeSwap(Swap):
+    """
+    A candidate hedge: a GBP swap like `Swap`, spot-starting and at the par rate unless
+    given. Its notional is the unit the hedge ratio scales.
+    """
+
+    start: str = Field("0m", description="Forward start after spot, e.g. '0m' or '6m'")
+    fixed_rate_pct: float | None = Field(
+        None, description="Fixed rate in percent; omit for the par rate on the curves used")
+
+
 class FxOption(BaseModel):
     """A European EUR/USD option, priced off the SABR smile for its tenor."""
 
@@ -110,6 +121,7 @@ StrikeSpec = Annotated[
 __all__ = [
     "Notional",
     "Swap",
+    "HedgeSwap",
     "FxOption",
     "Instrument",
     "BlackOption",

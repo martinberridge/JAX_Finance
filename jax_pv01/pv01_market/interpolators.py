@@ -10,6 +10,7 @@
 """Curve interpolators ported from Strata."""
 
 from abc import ABC, abstractmethod
+from functools import cached_property
 from typing import Tuple
 
 import numpy as np
@@ -203,6 +204,18 @@ class DoubleQuadraticInterpolator(BoundInterpolator):
 class NaturalCubicSplineInterpolator(BoundInterpolator):
     EPS = 1e-12
 
+    # The spline's second derivatives depend only on the nodes, which never change for a
+    # given interpolator (a curve with new values builds a new one). They are computed on
+    # first use and kept: recomputing them for every point made NCS calibration ~16x
+    # slower than double quadratic. The results are unchanged.
+    @cached_property
+    def _y2(self) -> np.ndarray:
+        return self._second_derivatives()
+
+    @cached_property
+    def _y2_sensitivities(self) -> np.ndarray:
+        return self._second_deriv_sensitivities()
+
     @staticmethod
     def _inverse_tridiagonal(delta_x: np.ndarray) -> np.ndarray:
         n = len(delta_x) + 1
@@ -263,7 +276,7 @@ class NaturalCubicSplineInterpolator(BoundInterpolator):
             raise ValueError("x data points were not distinct")
         a = (x_vals[high] - x) / delta
         b = (x - x_vals[low]) / delta
-        y2 = self._second_derivatives()
+        y2 = self._y2
         return (a * y_vals[low] + b * y_vals[high] +
                 (a * (a * a - 1) * y2[low] + b * (b * b - 1) * y2[high]) * delta * delta / 6.0)
 
@@ -279,7 +292,7 @@ class NaturalCubicSplineInterpolator(BoundInterpolator):
         delta = x_vals[high] - x_vals[low]
         a = (x_vals[high] - x) / delta
         b = (x - x_vals[low]) / delta
-        y2 = self._second_derivatives()
+        y2 = self._y2
         return ((y_vals[high] - y_vals[low]) / delta +
                 ((-3.0 * a * a + 1.0) * y2[low] + (3.0 * b * b - 1.0) * y2[high]) * delta / 6.0)
 
@@ -297,7 +310,7 @@ class NaturalCubicSplineInterpolator(BoundInterpolator):
         b = (x - x_vals[low]) / delta
         c = a * (a * a - 1) * delta * delta / 6.0
         d = b * (b * b - 1) * delta * delta / 6.0
-        y2_sens = self._second_deriv_sensitivities()
+        y2_sens = self._y2_sensitivities
         for i in range(n):
             result[i] = c * y2_sens[low, i] + d * y2_sens[high, i]
         result[low] += a

@@ -12,7 +12,7 @@ import pytest
 
 from jax_finance.black import black_price, black_price_from_spot
 from jax_finance.sabr import sabr_implied_vol
-from jax_finance.sabr_greeks import sabr_greeks, sabr_price
+from jax_finance.sabr_greeks import sabr_density, sabr_greeks, sabr_price
 from jax_finance.sabr_risk import (
     calibrate_sabr_from_quotes,
     market_quote_gamma,
@@ -32,6 +32,7 @@ def _central(f, x, h):
 
 @pytest.fixture(scope="module", params=[0.5, 1.0], ids=["beta0.5", "beta1"])
 def fit(request):
+    """SABR fit (beta, alpha, rho, nu) to the 1y quotes, for each beta."""
     beta = request.param
     alpha, rho, nu = calibrate_sabr_from_quotes(QUOTES_1Y, F_1Y, T_1Y, beta)
     return beta, float(alpha), float(rho), float(nu)
@@ -39,10 +40,12 @@ def fit(request):
 
 @pytest.mark.parametrize("K", [1.05, 1.10, 1.15])
 def test_deltas_and_parameter_risk_match_bumps(fit, K):
+    """The three deltas and dV/dα, dV/dρ, dV/dν match central differences."""
     beta, alpha, rho, nu = fit
     g = sabr_greeks(F_1Y, K, T_1Y, R_D, alpha, beta, rho, nu)
 
     def price(F=F_1Y, a=alpha, r=rho, n=nu):
+        """SABR price with any of F, α, ρ, ν overridden."""
         return sabr_price(F, K, T_1Y, R_D, a, beta, r, n)
 
     vol = sabr_implied_vol(F_1Y, K, T_1Y, alpha, beta, rho, nu)
@@ -60,11 +63,13 @@ def test_deltas_and_parameter_risk_match_bumps(fit, K):
 
 
 def test_hessian_matches_bumped_gradient(fit):
+    """The Hessian in (F, α, ρ, ν) matches a central difference of the AD gradient."""
     beta, alpha, rho, nu = fit
     K = 1.15
     H = np.asarray(sabr_greeks(F_1Y, K, T_1Y, R_D, alpha, beta, rho, nu)["hessian"])
 
     def grad_at(x):
+        """Gradient of the SABR price in (F, α, ρ, ν) at x."""
         return jax.grad(lambda y: sabr_price(y[0], K, T_1Y, R_D, y[1], beta, y[2], y[3]))(x)
 
     x = jnp.array([F_1Y, alpha, rho, nu])
@@ -82,6 +87,7 @@ OUTLINE_DELTAS = {
 
 
 def test_outline_delta_table(fit):
+    """Naive, SABR and Bartlett deltas match the Part 7 outline's table."""
     beta, alpha, rho, nu = fit
     strikes, _ = smile_from_quotes(QUOTES_1Y, F_1Y, T_1Y)
     for point, expected in OUTLINE_DELTAS[beta].items():
@@ -91,6 +97,7 @@ def test_outline_delta_table(fit):
 
 
 def test_parameter_jacobian_matches_outline_and_bump():
+    """The quote-to-parameter Jacobian matches the outline and a bumped recalibration."""
     J = np.asarray(market_quote_parameter_jacobian(QUOTES_1Y, F_1Y, T_1Y, 1.0))
     outline = np.array([
         [0.0099, -0.0002, 0.0054, -0.0002, -0.0035],
@@ -110,6 +117,7 @@ def _central_vec(f, x, step):
 
 
 def test_quote_gamma_matches_bumped_vega():
+    """The smile-quote cross-gamma matches a central difference of quote vega, and is symmetric."""
     args = (F_1Y, 1.15, T_1Y, R_D)
     G = np.asarray(market_quote_gamma(QUOTES_1Y, *args))
     h = 1e-5  # in quote units (decimals); vega is per vol point, so scale by 0.01 / h
@@ -122,6 +130,39 @@ def test_quote_gamma_matches_bumped_vega():
 
 
 def test_spot_rho_matches_part_4():
+    """Spot delta and domestic and foreign rho match Part 4."""
     # Part 4: spot delta 0.5456, domestic rho +0.1413, foreign rho -0.1473
     got = jax.grad(black_price_from_spot, argnums=(0, 3, 4))(1.08, 1.08, 0.25, 0.05, 0.03, 0.10)
     np.testing.assert_allclose([float(x) for x in got], [0.5456, 0.1413, -0.1473], atol=5e-5)
+
+
+def test_sabr_density_is_a_density(fit):
+    """On the fitted 1y smile the density is positive, integrates to 1 and has mean F."""
+    beta, alpha, rho, nu = fit
+    K = jnp.linspace(0.6, 2.2, 2001)
+    g = np.asarray(sabr_density(F_1Y, K, T_1Y, alpha, beta, rho, nu))
+    assert g.min() > 0
+    assert np.trapezoid(g, np.asarray(K)) == pytest.approx(1.0, abs=2e-3)
+    assert np.trapezoid(g * np.asarray(K), np.asarray(K)) == pytest.approx(F_1Y, rel=2e-3)
+
+
+def test_sabr_density_matches_second_strike_difference(fit):
+    """The AD density equals a central second difference of the undiscounted call."""
+    beta, alpha, rho, nu = fit
+
+    def call(k):
+        """Undiscounted Black call at the SABR vol for strike k."""
+        return float(black_price(F_1Y, k, T_1Y, 0.0, sabr_implied_vol(F_1Y, k, T_1Y, alpha, beta, rho, nu)))
+
+    for K in (1.05, 1.10, 1.15):
+        h = 1e-4
+        bumped = (call(K + h) - 2 * call(K) + call(K - h)) / h**2
+        assert float(sabr_density(F_1Y, K, T_1Y, alpha, beta, rho, nu)[0]) == pytest.approx(bumped, rel=1e-4)
+
+
+def test_sabr_density_flags_arbitrage_in_a_bad_smile():
+    """Hagan's formula gives a negative low-strike density at long expiry and high nu."""
+    K = jnp.linspace(0.0005, 0.15, 600)
+    g = np.asarray(sabr_density(0.03, K, 10.0, 0.03, 0.5, -0.4, 0.8))
+    assert g.min() < 0
+    assert float(K[np.argmin(g)]) < 0.03

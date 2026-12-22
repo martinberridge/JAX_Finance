@@ -70,4 +70,18 @@ def sabr_greeks(F, K, T, r_d, alpha, beta, rho, nu, is_call=True):
     }
 
 
-__all__ = ["HESSIAN_LABELS", "sabr_price", "sabr_greeks"]
+def sabr_density(F, K, T, alpha, beta, rho, nu):
+    """
+    Risk-neutral density of the forward at expiry, at each strike in K, by
+    Breeden-Litzenberger: d2C/dK2 of the undiscounted call priced at the SABR
+    vol, taken by AD (no finite differences). A negative value is butterfly
+    arbitrage in the smile; Hagan's formula produces it in the low-strike wing
+    for long expiries and high vol of vol.
+    """
+    def _call(k):
+        return black_price(F, k, T, 0.0, sabr_implied_vol(F, k, T, alpha, beta, rho, nu), True)
+
+    return jax.vmap(jax.grad(jax.grad(_call)))(jnp.atleast_1d(jnp.asarray(K, dtype=float)))
+
+
+__all__ = ["HESSIAN_LABELS", "sabr_price", "sabr_greeks", "sabr_density"]

@@ -16,8 +16,17 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ResourceError, ToolError
 from mcp_types import ToolAnnotations
 
-from . import service
-from .models import BlackGreeksOption, BlackOption, FxOption, Instrument, Smile, StrikeSpec, Swap
+from . import prompts, service
+from .models import (
+    BlackGreeksOption,
+    BlackOption,
+    FxOption,
+    HedgeSwap,
+    Instrument,
+    Smile,
+    StrikeSpec,
+    Swap,
+)
 from .units import InputError
 
 INSTRUCTIONS = """\
@@ -32,6 +41,13 @@ quotes), market://eurusd/smiles (smile quotes, strikes and vols) and curves://{c
 Rates: GBP OIS discount and LIBOR 6M forward curves on 2016-08-01. A curve_id names a
 curve set (interpolator plus any quote shifts in bp) and can be passed to any rates tool.
 FX: EUR/USD smiles, one SABR fit per tenor.
+
+Hedging: hedge returns the least-squares hedge of a swap book's PV01 with candidate swaps
+(default: par swaps at every LIBOR 6M tenor); confirm it with portfolio_pv01 on the book
+plus the returned hedge_trades, and explain the residual risk.
+
+Workflows are also served as prompts: pnl_explain, hedge_book, calibration_qa,
+explain_greeks.
 
 P&L explain for a scenario: the first-order estimate is sum(pv01 * shift_bp) (swaps) or
 sum(vega * shift_vol_points) (FX options); add 0.5 * d' G d with G from cross_gamma
@@ -181,6 +197,19 @@ def portfolio_pv01(swaps: list[Swap], curve_id: str | None = None) -> dict[str, 
 
 
 @_tool
+def hedge(book: list[Swap], hedges: list[HedgeSwap] | None = None, curve_id: str | None = None,
+          ridge: float = 0.0) -> dict[str, Any]:
+    """Least-squares hedge of a swap book's market-quote PV01: the notional and direction
+    of each candidate swap that minimises the residual PV01 (GBP per bp, summed in squares
+    over all quotes). hedges defaults to spot-starting par swaps at every LIBOR 6M swap
+    tenor; a candidate without fixed_rate_pct is struck at par. ridge (relative, e.g. 1e-4)
+    stabilises near-duplicate candidates. Returns the book and residual PV01 by quote, the
+    hedge trades, and hedge_trades ready to pass to portfolio_pv01 with the book as a
+    check."""
+    return service.hedge(book, hedges, curve_id, ridge)
+
+
+@_tool
 def price_option(options: list[BlackOption]) -> dict[str, Any]:
     """Black-76 price and Greeks per unit notional for one or more options: delta, gamma,
     vega per vol point, theta per day, rho per 1%. Rates and vols are in percent."""
@@ -192,8 +221,10 @@ def calibrate_smile(tenor: str, beta: float = 1.0,
                     exclude: list[str] | None = None) -> dict[str, Any]:
     """Fit SABR (alpha, rho, nu; fixed beta) to the EUR/USD smile for a tenor, or 'all'.
     Returns each smile point's strike, market and model vol in percent and residual in vol
-    points. exclude drops points from the fit (atm, 25d_call, 25d_put, 10d_call, 10d_put);
-    their residuals are still reported, which shows how well the fit predicts them."""
+    points, rmse_bp, and a butterfly-arbitrage check (negative density, by AD); 'all' adds
+    a calendar check on ATM total variance. exclude drops points from the fit (atm,
+    25d_call, 25d_put, 10d_call, 10d_put); their residuals are still reported, which shows
+    how well the fit predicts them."""
     return service.calibrate_smile(tenor, beta, exclude)
 
 
@@ -252,6 +283,34 @@ def blog_examples(example_id: str | None = None) -> dict[str, Any]:
     """The worked examples from the blog posts (Parts 3, 4, 6 and 7) as tool calls with
     the values each post prints. Use it to reproduce a post's numbers."""
     return service.blog_examples(example_id)
+
+
+# --------------------------------------------------------------------------
+# Workflow prompts (Claude Code lists them as /mcp__jax-finance__<name>)
+# --------------------------------------------------------------------------
+
+@server.prompt(title="P&L explain")
+def pnl_explain(scenario: str) -> str:
+    """Explain a scenario's P&L: PV01 or vega, gamma, full revaluation and the gap."""
+    return prompts.pnl_explain(scenario)
+
+
+@server.prompt(title="Hedge a swap book")
+def hedge_book(book: str, hedge_instruments: str = "") -> str:
+    """Hedge a swap book's PV01 with the hedge tool, check it and explain what's left."""
+    return prompts.hedge_book(book, hedge_instruments)
+
+
+@server.prompt(title="Calibration QA")
+def calibration_qa(tenor: str = "all", beta: str = "1") -> str:
+    """QA the EUR/USD SABR fits: residuals, arbitrage, a leave-one-out refit, a write-up."""
+    return prompts.calibration_qa(tenor, beta)
+
+
+@server.prompt(title="Explain a Greek with the blog's code")
+def explain_greeks(question: str) -> str:
+    """Answer a blog reader's question by running the posts' examples and quoting them."""
+    return prompts.explain_greeks(question)
 
 
 __all__ = ["server", "INSTRUCTIONS"]

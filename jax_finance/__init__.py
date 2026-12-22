@@ -41,7 +41,7 @@ from .sabr_risk import (
     pv_from_quotes,
     smile_from_quotes,
 )
-from .sabr_greeks import sabr_greeks, sabr_price
+from .sabr_greeks import sabr_density, sabr_greeks, sabr_price
 
 __all__ = [
     "black_price",
@@ -65,4 +65,5 @@ __all__ = [
     "market_quote_gamma",
     "sabr_price",
     "sabr_greeks",
+    "sabr_density",
 ]

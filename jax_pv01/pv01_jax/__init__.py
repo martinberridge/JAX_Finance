@@ -18,6 +18,7 @@ from .calibrate import (
     newton_solve_with_info,
 )
 from .curves import Curve, curves_from
+from .hedge import hedge_from_quotes, hedge_ratios
 from .pricers import pv_swap, residuals
 from .risk import (
     as_labelled,
@@ -60,4 +61,6 @@ __all__ = [
     "bump_market_quote_pv01",
     "bump_market_quote_pv01_sequential",
     "portfolio_market_quote_pv01",
+    "hedge_ratios",
+    "hedge_from_quotes",
 ]

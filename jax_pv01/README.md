@@ -45,6 +45,14 @@ python -m unittest discover -s tests -t .
 RUN_SLOW=1 python -m unittest discover -s tests -t .  # adds the slow legacy bump comparison
 ```
 
+The tests keep compiled JAX programs in `target/jax_cache` at the repo root, so repeat runs
+skip most of the XLA compile time. The folder is git-ignored and safe to delete. Set
+`JAX_ENABLE_COMPILATION_CACHE=0` to run without it.
+
+`python -m pytest tests` runs the same tests and is safer on memory: `tests/conftest.py`
+releases JAX's in-memory caches after each file. `unittest` doesn't load it, so memory
+grows through the whole run and can exhaust a 16 GB machine.
+
 `tests/` checks the NumPy reference, and `tests/jax_port/` checks `pv01_jax`. The phase
 column maps each module to its prompts in [`notes/prompts/`](../notes/prompts/).
 

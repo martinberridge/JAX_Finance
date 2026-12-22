@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import unittest
 
+import jax
 from jax.test_util import check_grads 
 # see comments in phase 6a prompts
 from pv01_examples.paths import SETTINGS_SUFFIXES
@@ -31,6 +32,7 @@ class TestGradientChecks(unittest.TestCase):
             )
 
     def test_second_order_gradient_checks_for_each_setting(self):
+        """AD derivatives to second order match finite differences, for each interpolator."""
         for suffix in SETTINGS_SUFFIXES:
             problem = _problem(suffix)
             swap_arrays = _swap_arrays()
@@ -87,9 +89,11 @@ class TestGradientChecks(unittest.TestCase):
                 ]
             )
 
+            # Each function is jitted so check_grads compiles each derivative once.
+            # Unjitted, the calibrating ones recompile the Newton loop on every call.
             for name, function, argument in functions:
                 with self.subTest(settings_suffix=suffix, function=name):
-                    self._check_function(name, function, argument)
+                    self._check_function(name, jax.jit(function), argument)
 
 
 if __name__ == "__main__":

@@ -12,8 +12,11 @@ guided demo.
 built ahead of the rest of Phase 3; see that item.
 
 **Update (2026-12-19):** Phase 2 is built: three resources, and golden tests through the
-server in [`tests/test_mcp_golden.py`](../tests/test_mcp_golden.py). See that phase. The
-rest of Phase 3, and Phases 4–5, are not started.
+server in [`tests/test_mcp_golden.py`](../tests/test_mcp_golden.py). See that phase.
+
+**Update (2026-12-19, later):** Phase 3 is built: the hedge solver and tool, calibration
+arbitrage checks, four workflow prompts and scripted evals. See that phase. Phases 4–5
+are not started.
 
 **Goal:** add a read-only MCP server that wraps the existing JAX pricing and risk code.
 The agent decides what to compute and explains the result. The JAX code does all the
@@ -205,10 +208,54 @@ resources, and every tool it calls is covered by a golden test.
      against the post's 0.713 at the 25-delta put). The demo explains the difference.
    - The Greek tools take explicit inputs (forward, expiry, rate) as well as a tenor,
      because the blog uses r = 5% and the server's market uses SOFR.
-   - Still to do: the explainer agent itself (a prompt or skill on top of these tools).
+   - The explainer itself is the `explain_greeks` prompt (built 2026-12-19, below).
 
 **Exit criterion: the hedging demo**, "an agent that hedges a swap book in 30 seconds,
 where every number comes from one reverse-mode pass".
+
+**Built 2026-12-19:**
+- **Hedge solver** in `jax_pv01/pv01_jax/hedge.py`, which settles the open question:
+  - `hedge_ratios(r, H, ridge)`: one `lstsq` call. For a ridge it solves the augmented
+    system `[H; √λ I]`, with λ relative to H's column norms so that `ridge` has no units.
+    The square root is split so that derivatives stay finite at `ridge = 0`.
+  - `hedge_from_quotes`: the whole chain from quotes to curves to PV01s to hedge ratios
+    in one JAX function, with the PV01s from one `jacrev` of the stacked PVs. Its ratios
+    are differentiable in the quotes, and a test checks `jacfwd` against a bump.
+  - Tests are in `jax_pv01/tests/jax_port/test_hedge.py`.
+- **`hedge` tool:**
+  - Candidates are `HedgeSwap`s: spot-starting and at par unless a rate is given. The
+    default is par swaps at every LIBOR tenor.
+  - It reports each hedge trade (direction and notional), the PV01 before and after, the
+    largest residual buckets, and `hedge_trades` ready for `portfolio_pv01` as a check.
+  - It reuses each tenor's compiled PV01, not `hedge_from_quotes`, so a new combination
+    of book and candidates doesn't recompile. A warm call takes about 30 ms.
+  - Its golden test checks the result against `portfolio_pv01` and the least-squares
+    condition.
+- **Calibration QA:**
+  - `calibrate_smile` now reports a butterfly check: the SABR density by AD over a strike
+    grid, using `sabr_density` in `jax_finance/sabr_greeks.py`, with any negative
+    intervals.
+  - `tenor="all"` adds a calendar check on ATM total variance. Every EUR/USD fit passes
+    both.
+  - Per-quote weights are still deferred: they need the `calibrate_sabr` change.
+- **Workflows as MCP prompts:** `pnl_explain`, `hedge_book`, `calibration_qa` and
+  `explain_greeks`, in `jax_finance_mcp/prompts.py`. Claude Code shows them as
+  `/mcp__jax-finance__<name>`. MCP prompts were chosen over a skill, so any MCP client
+  gets them.
+- **Evals:**
+  - `jax_finance_mcp/evals.py` has five scenarios with known answers. Each renders a
+    workflow prompt and lists the numbers a correct reply must contain.
+  - `tests/test_mcp_workflows.py` recomputes every answer key from the tools.
+  - `examples/run_mcp_evals.py` sends the scenarios through `claude -p` and grades the
+    replies. It's a dry run unless given `--run`, because it costs money, and it hasn't
+    been run yet.
+- **Hedging demo:** step 14 of the demo hedges the two-swap book with 2y, 5y and 10y par
+  swaps. The RMS PV01 falls from 1,477 to 142 GBP/bp. The residual is the 6M fixing and
+  the OIS buckets, which spot-starting LIBOR swaps can't reach.
+- **Exit criterion:** the tool side is met. A warm `hedge` call takes milliseconds, and
+  the agent's turn is mostly model time. It hasn't yet been timed with a live agent.
+- **Warm-up:** the default hedge candidates add about 37 s. `hedge` is ready after about
+  75 s, and everything after about 3 minutes.
 
 ## Phase 4: Portfolio state (only if needed)
 - Start with the agent keeping the trade list in its own context.
@@ -234,8 +281,7 @@ where every number comes from one reverse-mode pass".
 A capstone blog post built on the Phase 3 hedging demo.
 
 ## Open questions
-- Does the hedge solver belong in `pv01_jax` or in the MCP package? Leaning towards
-  `pv01_jax`, because it's generic risk maths and the MCP package would only wrap it.
+- None open. (Settled 2026-12-19: the hedge solver lives in `pv01_jax`; see Decisions.)
 
 ## Decisions
 - 2026-11-30: `what_if` handles both swaps and FX options. The instrument's type
@@ -261,3 +307,10 @@ A capstone blog post built on the Phase 3 hedging demo.
 - 2026-12-19: SABR vols are tested against QuantLib through `sabr_greeks`, given fixed
   parameters (`Smile.parameters`), rather than through a separate `sabr_vol` tool. That
   keeps one SABR tool and also allows bump tests with the parameters held fixed.
+- 2026-12-19: the hedge solver is in `pv01_jax/hedge.py`, because it's generic risk
+  maths. The `hedge` tool wraps it, using each tenor's cached compiled PV01 so that a new
+  mix of book and candidates doesn't recompile.
+- 2026-12-19: the workflows are MCP prompts, not a Claude Code skill, so any MCP client
+  gets them and they ship with the server.
+- 2026-12-19: the eval runner is a dry run by default. `--run` calls the model and costs
+  money.

@@ -30,7 +30,17 @@ expected answer to each question.
 | Options | `price_option`, `black_greeks` (to third order, from a forward or FX spot) |
 | SABR | `calibrate_smile`, `sabr_greeks`, `sabr_quote_risk`, `fx_option_quote_vega` |
 | Scenarios | `what_if`: full revaluation of a swap or FX option under shifted quotes |
+| Hedging | `hedge`: least-squares hedge of a swap book's PV01 with par swaps, with an optional ridge |
 | Blog | `blog_examples`: each post's worked examples as tool calls, with the published values |
+
+**Prompts** (workflows; in Claude Code, type `/mcp__jax-finance__<name>`)
+
+| Prompt | Runs |
+|---|---|
+| `pnl_explain` | PV01 and gamma estimate vs full revaluation for a scenario |
+| `hedge_book` | Hedge a book, check the residual with `portfolio_pv01`, explain what's left |
+| `calibration_qa` | Fit quality, arbitrage checks, and a refit without the worst point |
+| `explain_greeks` | A Greek question answered from the tools and the blog examples |
 
 **Resources** (JSON; in Claude Code, mention one as `@jax-finance:<uri>`)
 
@@ -55,6 +65,15 @@ expected answer to each question.
 - **Scenario curves by name.** A `curve_id` such as
   `gbp-20160801:linear:GBP-IRS6M-10Y=+5` spells out the interpolator and quote shifts, so
   any server process can rebuild the curves from it.
+- **Hedging.** `hedge` solves for the par-swap notionals that minimise the book's
+  residual PV01 (least squares, optional ridge for collinear candidates), and returns the
+  hedge trades ready to check with `portfolio_pv01`. A warm call takes about 30 ms.
+- **Calibration QA.** `calibrate_smile` checks each fit for butterfly arbitrage (the
+  SABR density, by AD, over a strike grid) and, for `tenor="all"`, calendar arbitrage in
+  ATM total variance. Every EUR/USD fit passes.
+- **Scripted evals.** `jax_finance_mcp/evals.py` holds five scenarios with known
+  answers; `examples/run_mcp_evals.py` sends them to Claude Code and grades the replies.
+  It's a dry run unless given `--run`, because a run costs money.
 - **Reproducing the blog.** `blog_examples` covers Parts 3, 4, 6 and 7: 101 published
   values, all of which the tools reproduce at the precision the posts print them. One
   value is deliberately left out: Part 7's naive delta uses the market vol at each
@@ -80,8 +99,16 @@ expected answer to each question.
   each smile quote, by the implicit function theorem.
 - **`sabr_risk.market_quote_gamma`**: the option's cross-gamma to the smile quotes,
   through the calibration.
+- **`sabr_greeks.sabr_density`**: the risk-neutral density implied by a SABR smile, as
+  the second strike derivative of the call price by AD (Breeden–Litzenberger).
 
 All are exported from `jax_finance`.
+
+### Library additions (`pv01_jax`)
+
+- **`pv01_jax.hedge`** (new module): `hedge_ratios`, a least-squares hedge with an
+  optional ridge, and `hedge_from_quotes`, which goes from market quotes to hedge ratios
+  in one differentiable JAX function.
 
 ### Packaging
 
@@ -106,21 +133,29 @@ All are exported from `jax_finance`.
   - central differences of full revaluations for every sensitivity
 
   A test fails if a tool is added without such a check.
+- **`tests/test_mcp_workflows.py`** checks the hedge tool, the arbitrage checks, the
+  prompts, and every eval answer key against the tools.
 - **`tests/test_sabr_greeks.py`** checks the new library functions against bumps and
   against the Part 7 outline's tables.
-- The full root suite passes: 143 tests in about 7 minutes.
+- **`jax_pv01/tests/jax_port/test_hedge.py`** checks the hedge solver: least-squares
+  conditions, the ridge, and derivatives of the ratios against a bump.
+- The full root suite passes: 166 tests in about 8 minutes.
 
 ### Known limitations
 
 - **Start-up takes time.** The server compiles its kernels in the background. On a
   laptop CPU the default curves and FX are ready in about 30 s, the Greek tools in about
-  40 s, and the `dq` and `ncs` interpolators in about 2 minutes. A tool called sooner
-  compiles on first use, and so does each new swap tenor. Quote shifts never recompile.
+  40 s, `hedge` with its default candidates in about 75 s, and the `dq` and `ncs`
+  interpolators in about 3 minutes. A tool called sooner compiles on first use, and so
+  does each new swap tenor. Quote shifts never recompile.
 - **The market data is fixed.** GBP curves are as of 2016-08-01. FX expiries are measured
   from 2026-01-02, an assumed date, because the sample EUR/USD data has none.
 - **Swaps run a whole number of years.**
 - **`calibrate_smile` can exclude points but not weight them.** Weights need a change to
   `calibrate_sabr`.
 - **Transport is stdio only.** HTTP transport isn't built yet.
-- **There's no hedge tool yet.** It's the next step in
-  [`notes/mcp-layer-plan.md`](notes/mcp-layer-plan.md), which lists the remaining work.
+- **Hedges are spot-starting LIBOR par swaps.** They can't reach the 6M fixing or the OIS
+  discount buckets, so some residual risk stays.
+- **The evals haven't been run against a live model yet.**
+  [`notes/mcp-layer-plan.md`](notes/mcp-layer-plan.md) lists the remaining work
+  (Phases 4–5).

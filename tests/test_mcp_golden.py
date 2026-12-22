@@ -43,6 +43,7 @@ GOLDEN_COVERAGE = {
     "parallel_pv01": "central difference of what_if over every quote",
     "cross_gamma": "second differences of what_if",
     "portfolio_pv01": "sum of swap_pv01 over the trades",
+    "hedge": "portfolio_pv01 of book plus hedges; residual orthogonal to each hedge's swap_pv01",
     "price_option": "tests/golden/black_v0.csv",
     "black_greeks": "tests/golden/black_v0.csv; blog Parts 3 and 4",
     "calibrate_smile": "QuantLib sabrVolatility at the fitted parameters; blog Part 6 RMSE",
@@ -141,6 +142,27 @@ def test_portfolio_pv01_is_the_sum_of_its_swaps():
     for label, value in book["pv01_gbp_per_bp"].items():
         expected = a["pv01_gbp_per_bp"][label] + b["pv01_gbp_per_bp"][label]
         assert value == pytest.approx(expected, rel=1e-10, abs=1e-8), label
+
+
+def test_hedge_matches_portfolio_pv01_and_is_least_squares():
+    """The hedged book's PV01 through portfolio_pv01 is the reported residual, and the
+    residual has no component along any hedge's own PV01 (the least-squares condition)."""
+    book = [{}, {"tenor": "5y", "start": "0m", "fixed_rate_pct": 1.0,
+                 "direction": "receive_fixed"}]
+    candidates = [{"tenor": t} for t in ("2y", "5y", "10y")]
+    (result,) = calls(("hedge", {"book": book, "hedges": candidates}))
+    hedged, *each = calls(("portfolio_pv01", {"swaps": book + result["hedge_trades"]}),
+                          *(("swap_pv01", {"swap": t}) for t in result["hedge_trades"]))
+    residual = result["residual"]["pv01_gbp_per_bp"]
+    for label, value in hedged["pv01_gbp_per_bp"].items():
+        assert value == pytest.approx(residual[label], rel=1e-9, abs=1e-6), label
+    for trade, risk in zip(result["hedge_trades"], each):
+        assert trade["fixed_rate_pct"] == pytest.approx(
+            next(h["fixed_rate_pct"] for h in result["hedges"] if h["tenor"] == trade["tenor"]))
+        dot = sum(residual[k] * v for k, v in risk["pv01_gbp_per_bp"].items())
+        norm = sum(v * v for v in risk["pv01_gbp_per_bp"].values())
+        assert abs(dot) <= 1e-8 * norm, trade["tenor"]
+        assert abs(risk["pv_gbp"]) < 1e-6 * trade["notional"]["amount"], "hedges are at par"
 
 
 # --------------------------------------------------------------------------

@@ -25,8 +25,8 @@ it. Then:
 2. **Check the connection:** type `/mcp`. `jax-finance` should show as connected.
 3. **Give it about 40 seconds.** Claude Code starts the server itself (you don't run it),
    and the server compiles its kernels in the background. The default curves and FX are
-   ready after about 30 s and the Greek tools after about 40 s; a question asked sooner
-   still works, just slowly.
+   ready after about 30 s, the Greek tools after about 40 s and `hedge` (step 14) after
+   about 75 s; a question asked sooner still works, just slowly.
 4. **Allow the tools** when Claude Code first asks. "Always allow" for this server saves
    prompts for the rest of the demo.
 
@@ -281,6 +281,56 @@ The ATM vega dominates, then the 25-delta butterfly, because a 1.15 strike sits 
 towards the 25-delta call where the smile's curvature matters. Part 7's bump-versus-IFT
 table prints the ATM value as 0.3252: that's per unit of decimal vol, 100 times larger.
 
+### 14. Hedge the book (the capstone)
+
+> Hedge the two-swap book from step 7 with spot-starting par swaps at 2y, 5y and 10y.
+> What do I trade, how much risk is left, and why can't those swaps remove it?
+
+**The agent should** call `portfolio_pv01` on the book, then `hedge` with the book and
+three candidates (`{tenor: "2y"}`, `{tenor: "5y"}`, `{tenor: "10y"}`). It should then call
+`portfolio_pv01` again on the book plus the returned `hedge_trades`, to check the result.
+The packaged workflow does the same: type `/mcp__jax-finance__hedge_book`.
+
+**A correct answer:**
+
+| Hedge | Direction | Notional (GBP) | Rate |
+|---|---|---|---|
+| 5y par swap | pay fixed | about 4,988,000 | 0.56% |
+| 10y par swap | receive fixed | about 6,011,000 | 0.84% |
+| 2y par swap | pay fixed | about 1,000 (negligible) | 0.48% |
+
+| | Before | After |
+|---|---|---|
+| RMS PV01 per quote (GBP/bp) | 1,477.25 | 142.47 |
+| Largest buckets left | | 6M fixing −503.77, OIS 5y +294.97, OIS 10y +199.52 |
+
+The check matches: `portfolio_pv01` on book plus hedges reproduces the residual.
+
+**Point to make:** every number comes from AD PV01 vectors and one least-squares solve,
+and a warm server answers in milliseconds. The agent's job is the judgement. The swaps
+flatten the 5y and 10y swap buckets but can't touch what's left: the 6M LIBOR fixing
+belongs to the forward-starting swap and needs a 6M instrument, and the OIS buckets are
+discounting risk that LIBOR swaps don't carry one-for-one. A good answer says so instead
+of adding more swaps.
+
+**Try also:** add 9y to the candidates. 9y and 10y are near duplicates, so the plain solve
+pays fixed on about 22.6m of 9y and receives on 22.4m of 10y, to cut the residual RMS from
+142.47 only to 142.12. With `ridge: 1e-4` it receives 0.43m of 9y and 5.70m of 10y, for a
+residual of 142.48: almost the same hedge quality from far smaller trades.
+
+### 15. A packaged calibration QA
+
+> /mcp__jax-finance__calibration_qa 3m 1
+
+**The agent should** follow the workflow's steps: `calibrate_smile` for 3m, flags,
+arbitrage checks, and a refit without the worst point.
+
+**A correct answer:** RMSE 0.53 bp of vol, nothing flagged (every residual is under 2 bp),
+`butterfly_ok` true. The worst point is the 25-delta put at −0.0075 vol points. Refitted
+without it, the other four miss it by −0.013 vol points: within a few bp, so it's
+consistent with the smile. Recommendation: keep the fit. The other workflows are
+`pnl_explain`, `hedge_book` and `explain_greeks`; type `/mcp__jax-finance__` to list them.
+
 ## Checking the agent
 
 - **Compare every number with the tables above.** The tool outputs are exact; differences
@@ -302,7 +352,7 @@ table prints the ATM value as 0.3252: that's per unit of decimal vol, 100 times 
 |---|---|
 | `Failed to reconnect to jax-finance: CONNECTION_CLOSED` | Run `claude mcp get jax-finance` and check the command ends `-m jax_finance_mcp`, with nothing after it. The server's own error is in the newest file under `~/.cache/claude-cli-nodejs/*/mcp-logs-jax-finance/`. |
 | The agent doesn't seem to have the tools | Start a new session in the repo root, then check `/mcp`. |
-| The first answer takes a minute | The server is still compiling. Everything, including the `dq` and `ncs` curves, is ready after about 2 minutes. |
+| The first answer takes a minute | The server is still compiling. Everything, including the `dq` and `ncs` curves, is ready after about 3 minutes. |
 | Different numbers for FX | The expected values assume expiries from 2026-01-02, set in `jax_finance_mcp/market.py`. |
 | You want to see what the server did | Register it with a log file: `claude mcp add jax-finance -e JAX_FINANCE_MCP_LOG_FILE="$HOME/.cache/jax-finance-mcp/server.log" -- "$PWD/jax_env/bin/python" -m jax_finance_mcp`. The log has each tool call, its duration, and any rejected input. |
 | The `@` list has no `jax-finance:` resources | The session is running an older copy of the server; reconnect it in `/mcp`. |

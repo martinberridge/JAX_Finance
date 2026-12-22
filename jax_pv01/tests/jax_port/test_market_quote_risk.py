@@ -101,20 +101,12 @@ class TestMarketQuoteRisk(unittest.TestCase):
                 q0 = jnp.asarray(problem.q0)
                 gamma = np.asarray(cross_gamma(problem, swap_arrays, q0))
                 bumps = jnp.eye(q0.shape[0], dtype=q0.dtype) * h
-                pv01_up = jax.vmap(
-                    lambda bumped_q: market_quote_pv01(
-                        problem,
-                        swap_arrays,
-                        bumped_q,
-                    )
-                )(q0 + bumps)
-                pv01_down = jax.vmap(
-                    lambda bumped_q: market_quote_pv01(
-                        problem,
-                        swap_arrays,
-                        bumped_q,
-                    )
-                )(q0 - bumps)
+                # One compiled program for both sides of the difference.
+                bumped_pv01 = jax.jit(
+                    jax.vmap(lambda q: market_quote_pv01(problem, swap_arrays, q))
+                )
+                pv01_up = bumped_pv01(q0 + bumps)
+                pv01_down = bumped_pv01(q0 - bumps)
                 finite_difference = np.asarray(
                     ((pv01_up - pv01_down) / (2.0 * h) * 1e-4).T
                 )
@@ -209,20 +201,12 @@ class TestMarketQuoteRisk(unittest.TestCase):
                 )
                 quote_count = q0.shape[0]
                 bumps = jnp.eye(quote_count, dtype=q0.dtype) * 1e-4
-                up = jax.vmap(
-                    lambda bumped_q: pv_from_quotes(
-                        problem,
-                        swap_arrays,
-                        bumped_q,
-                    )
-                )(q0 + bumps)
-                down = jax.vmap(
-                    lambda bumped_q: pv_from_quotes(
-                        problem,
-                        swap_arrays,
-                        bumped_q,
-                    )
-                )(q0 - bumps)
+                # One compiled program for both sides of the difference.
+                bumped_pv = jax.jit(
+                    jax.vmap(lambda q: pv_from_quotes(problem, swap_arrays, q))
+                )
+                up = bumped_pv(q0 + bumps)
+                down = bumped_pv(q0 - bumps)
                 finite_difference = np.asarray((up - down) / 2.0)
                 np.testing.assert_allclose(
                     actual,

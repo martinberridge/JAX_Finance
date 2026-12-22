@@ -28,17 +28,18 @@ from jax_finance.black import (
     compute_greeks_single,
 )
 from jax_finance.sabr import calibrate_sabr, sabr_implied_vol
-from jax_finance.sabr_greeks import HESSIAN_LABELS, sabr_greeks as _sabr_greeks
+from jax_finance.sabr_greeks import HESSIAN_LABELS, sabr_density, sabr_greeks as _sabr_greeks
 from jax_finance.sabr_risk import QUOTE_LABELS, smile_from_quotes
 from pv01_jax import risk as rates_risk
 from pv01_jax.calibrate import calibrate_with_info
+from pv01_jax.hedge import hedge_ratios
 from pv01_jax.resolve import resolve_swap
 from pv01_product.conventions import BuySell
 from pv01_product.resolved_trades import create_test_swap
 
 from . import ids, market
 from . import blog_examples as _blog
-from .models import BlackGreeksOption, BlackOption, FxOption, Smile, Swap
+from .models import BlackGreeksOption, BlackOption, FxOption, HedgeSwap, Smile, Swap
 from .units import BP, PERCENT, VOL_POINT, InputError, notional_amount, tenor_months, tenor_years
 
 DEFAULT_CURVE_ID = f"{ids.BASE_MARKET}:linear"
@@ -58,6 +59,8 @@ _swap_pv01 = jax.jit(rates_risk.market_quote_pv01)
 _parallel_pv01 = jax.jit(rates_risk.parallel_pv01)
 _cross_gamma = jax.jit(rates_risk.cross_gamma)
 _portfolio_pv01 = jax.jit(rates_risk.portfolio_market_quote_pv01)
+_hedge_ratios = jax.jit(hedge_ratios, static_argnames="ridge")
+_sabr_density = jax.jit(sabr_density)
 _black_one = jax.jit(compute_greeks_single, static_argnames="is_call")
 _fx_pv = jax.jit(sabr_risk.pv_from_quotes, static_argnames="is_call")
 _fx_vega = jax.jit(sabr_risk.market_quote_vega, static_argnames="is_call")
@@ -401,6 +404,94 @@ def portfolio_pv01(swaps: Sequence[Swap], curve_id: str | None = None) -> dict:
     }
 
 
+def _par_rate_pct(swap: Swap, problem, q) -> float:
+    """The fixed rate (percent) that gives `swap` zero PV. PV is linear in the rate."""
+    pv0 = float(_swap_pv(problem, _swap_arrays(swap.model_copy(update={"fixed_rate_pct": 0.0})), q))
+    pv1 = float(_swap_pv(problem, _swap_arrays(swap.model_copy(update={"fixed_rate_pct": 1.0})), q))
+    return pv0 / (pv0 - pv1)
+
+
+def default_hedges() -> list[HedgeSwap]:
+    """Spot-starting par swaps at every LIBOR 6M swap tenor on the curves."""
+    labels = market.gbp_problem("linear").quote_labels
+    return [HedgeSwap(tenor=label.rsplit("-", 1)[1].lower()) for label in labels
+            if label.startswith("GBP-IRS6M-")]
+
+
+def _rms(values) -> float:
+    return float(np.sqrt(np.mean(np.square(values))))
+
+
+def hedge(book: Sequence[Swap], hedges: Sequence[HedgeSwap] | None = None,
+          curve_id: str | None = None, ridge: float = 0.0) -> dict:
+    """
+    Notionals of the candidate swaps that best flatten the book's market-quote
+    PV01, by least squares on the per-quote PV01s (pv01_jax.hedge). Reports
+    each hedge trade, the risk before and after, and the hedge trades as swap
+    specs, so `portfolio_pv01` on book plus hedges can confirm the residual.
+    """
+    if not book:
+        raise InputError("the book needs at least one swap")
+    if not ridge >= 0:
+        raise InputError("ridge must be zero or positive")
+    candidates = list(hedges) if hedges else default_hedges()
+    curve_id, problem, q = _resolve_curve(curve_id)
+    labels = list(problem.quote_labels)
+
+    r = np.zeros(len(labels))
+    book_pv = 0.0
+    for swap in book:
+        arrays = _swap_arrays(swap)
+        r += np.asarray(_swap_pv01(problem, arrays, q))
+        book_pv += float(_swap_pv(problem, arrays, q))
+
+    specs, columns = [], []
+    for candidate in candidates:
+        source = "given" if candidate.fixed_rate_pct is not None else "par"
+        rate = candidate.fixed_rate_pct if source == "given" else _par_rate_pct(
+            Swap(**candidate.model_dump(exclude={"fixed_rate_pct"})), problem, q)
+        swap = Swap(**{**candidate.model_dump(), "fixed_rate_pct": rate})
+        arrays = _swap_arrays(swap)
+        columns.append(np.asarray(_swap_pv01(problem, arrays, q)))
+        specs.append((swap, source, float(_swap_pv(problem, arrays, q))))
+    H = np.stack(columns, axis=1)
+
+    w = np.asarray(_hedge_ratios(jnp.asarray(r), jnp.asarray(H), ridge=float(ridge)))
+    residual = r + H @ w
+    flip = {"pay_fixed": "receive_fixed", "receive_fixed": "pay_fixed"}
+    trades, rows = [], []
+    for (swap, source, pv), units, column in zip(specs, w, H.T):
+        amount = abs(float(units)) * swap.notional.amount
+        direction = swap.direction if units >= 0 else flip[swap.direction]
+        trade = {"type": "swap", "tenor": swap.tenor, "start": swap.start,
+                 "notional": {"amount": amount, "currency": "GBP"},
+                 "fixed_rate_pct": swap.fixed_rate_pct, "direction": direction}
+        trades.append(trade)
+        rows.append({
+            **{k: trade[k] for k in ("tenor", "start", "direction", "fixed_rate_pct")},
+            "notional_gbp": amount,
+            "rate_source": source,
+            "units_of_candidate": float(units),
+            "pv_gbp": float(units) * pv,
+            "total_pv01_gbp_per_bp": float(units) * float(column.sum()),
+        })
+    largest = sorted(labels, key=lambda k: -abs(residual[labels.index(k)]))[:3]
+    return {
+        "curve_id": curve_id,
+        "ridge": ridge,
+        "book": {"n_trades": len(book), "pv_gbp": book_pv,
+                 "pv01_gbp_per_bp": dict(zip(labels, map(float, r))),
+                 "total_pv01_gbp_per_bp": float(r.sum()), "rms_pv01_gbp_per_bp": _rms(r)},
+        "hedges": rows,
+        "residual": {"pv01_gbp_per_bp": dict(zip(labels, map(float, residual))),
+                     "total_pv01_gbp_per_bp": float(residual.sum()),
+                     "rms_pv01_gbp_per_bp": _rms(residual),
+                     "largest": {k: float(residual[labels.index(k)]) for k in largest}},
+        "hedge_trades": trades,
+        "check": "portfolio_pv01 on the book plus hedge_trades reproduces the residual PV01",
+    }
+
+
 # --------------------------------------------------------------------------
 # Options
 # --------------------------------------------------------------------------
@@ -464,6 +555,9 @@ def _fit_smile(tenor: str, beta: float, exclude: Sequence[str]) -> dict:
     model = sabr_implied_vol(jnp.full(n, s.forward), strikes, jnp.full(n, s.expiry_years),
                              fit["alpha"], fit["beta"], fit["rho"], fit["nu"])
     fitted_residuals = np.asarray(model - vols)[keep]
+    arbitrage = _butterfly_check(s.forward, np.asarray(strikes), s.expiry_years,
+                                 float(fit["alpha"]), float(fit["beta"]), float(fit["rho"]),
+                                 float(fit["nu"]))
     return {
         "tenor": s.tenor,
         "expiry_years": s.expiry_years,
@@ -486,7 +580,44 @@ def _fit_smile(tenor: str, beta: float, exclude: Sequence[str]) -> dict:
             }
             for i, point in enumerate(SMILE_POINTS)
         ],
+        "arbitrage": arbitrage,
     }
+
+
+# Strike grid for the butterfly check: from 20% below the 10-delta put strike
+# to 25% above the 10-delta call strike.
+_DENSITY_GRID = (0.8, 1.25, 201)
+
+
+def _butterfly_check(forward, strikes, expiry, alpha, beta, rho, nu) -> dict:
+    """Where the fitted smile's risk-neutral density (by AD) is negative, if anywhere."""
+    low, high, n = _DENSITY_GRID
+    K = np.linspace(low * strikes.min(), high * strikes.max(), n)
+    g = np.asarray(_sabr_density(forward, jnp.asarray(K), expiry, alpha, beta, rho, nu))
+    # Far-wing densities are ~0; ignore rounding noise below 1e-10 of the peak.
+    negative = g < -1e-10 * g.max()
+    # Contiguous runs of negative density, as [first strike, last strike] pairs.
+    edges = np.flatnonzero(np.diff(np.concatenate([[0], negative.astype(int), [0]])))
+    intervals = [[float(K[a]), float(K[b - 1])] for a, b in zip(edges[::2], edges[1::2])]
+    return {
+        "butterfly_ok": not intervals,
+        "min_density": float(g.min()),
+        "min_density_strike": float(K[g.argmin()]),
+        "negative_density_strikes": intervals or None,
+        "strike_grid": {"from": float(K[0]), "to": float(K[-1]), "points": n},
+        "method": "density d2C/dK2 of the undiscounted call at the SABR vol, by AD; negative "
+                  "means a butterfly of calls in that strike range has negative cost",
+    }
+
+
+def _calendar_check(smiles: Sequence[dict]) -> dict:
+    """ATM total variance (vol^2 * T) must not fall with expiry; list where it does."""
+    variance = [(s["tenor"], (s["points"][0]["market_vol_pct"] / 100) ** 2 * s["expiry_years"])
+                for s in smiles]
+    falling = [{"from": a, "to": b, "total_variance": [va, vb]}
+               for (a, va), (b, vb) in zip(variance, variance[1:]) if vb < va]
+    return {"calendar_ok": not falling, "atm_total_variance": dict(variance),
+            "decreasing": falling}
 
 
 def calibrate_smile(tenor: str, beta: float = 1.0, exclude: Sequence[str] | None = None) -> dict:
@@ -494,12 +625,14 @@ def calibrate_smile(tenor: str, beta: float = 1.0, exclude: Sequence[str] | None
     SABR fit to the EUR/USD smile for one tenor, or every tenor with 'all'.
     `exclude` drops smile points from the fit; every point's residual (model
     minus market, vol points) is still reported. `rmse_bp` is over the fitted
-    points, in bp of vol (1 bp = 0.01 vol points).
+    points, in bp of vol (1 bp = 0.01 vol points). Each fit carries a
+    butterfly-arbitrage check on its density; 'all' adds a calendar check on
+    ATM total variance.
     """
     exclude =list(exclude or [])
     if str(tenor).strip().lower() == "all":
-        return {"pair": market.FX_PAIR,
-                "smiles": [_fit_smile(t, beta, exclude) for t in market.fx_tenors()]}
+        smiles = [_fit_smile(t, beta, exclude) for t in market.fx_tenors()]
+        return {"pair": market.FX_PAIR, "smiles": smiles, "calendar": _calendar_check(smiles)}
     return {"pair": market.FX_PAIR, **_fit_smile(tenor, beta, exclude)}
 
 
@@ -860,6 +993,8 @@ __all__ = [
     "parallel_pv01",
     "cross_gamma",
     "portfolio_pv01",
+    "default_hedges",
+    "hedge",
     "price_option",
     "calibrate_smile",
     "fx_option_quote_vega",
