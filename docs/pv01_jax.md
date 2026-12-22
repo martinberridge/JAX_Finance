@@ -43,8 +43,7 @@ RUN_SLOW=1 python -m unittest discover -s tests -t .
 ```
 
 `RUN_SLOW=1` enables the opt-in hand-coded bump-and-recalibrate comparison.
-The NCS reference-correctness bump test is particularly slow. To run only the
-frozen golden regression test:
+To run only the frozen golden regression test:
 
 ```bash
 env -u RUN_SLOW python -m unittest -v tests.jax_port.test_frozen_goldens
